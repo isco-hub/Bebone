@@ -1,0 +1,12 @@
+{
+  "name": "BebOne - Beb Wine Operations",
+  "short_name": "BebOne",
+  "description": "Integrated operations platform for Beb Wine Company Limited",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#f4f7fb",
+  "theme_color": "#b86a1b",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

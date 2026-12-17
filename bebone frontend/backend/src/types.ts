@@ -1,0 +1,39 @@
+export type Role = 'GM' | 'Production Manager' | 'QA Officer' | 'Inventory Manager' | 'Sales/Branch Manager' | 'Field Officer' | 'Finance/Admin' | 'Maintenance Tech' | 'Admin';
+
+export interface KPI { label: string; value: string; change: string; tone: 'good'|'warn'|'bad'|'neutral'; }
+export interface Alert { id: string; type: 'stock'|'downtime'|'qa'|'payout'|'expiry'|'sync'; message: string; time: string; severity: 'high'|'medium'|'low'; }
+export interface Delivery { id: string; farmer: string; crop: string; netKg: number; grade: string; amount: number; status: 'Pending QC'|'Accepted'|'Paid'|'Rejected'; date: string; lot: string; }
+export interface InputUsage { lotId: string; product: string; qty: number; unit: string; }
+export interface Batch {
+  id: string; product: string; line: string; planned: number; actual: number;
+  status: 'Running'|'Completed'|'Held'|'Planned'; yieldPct: number; date: string;
+  shift?: 'Day'|'Night'; plannedMinutes?: number; rejects?: number; startTime?: string;
+  endTime?: string; supervisor?: string; branch?: string; inputLotIds?: string[];
+  inputsUsed?: InputUsage[]; lotId?: string; notes?: string;
+}
+export interface Lot {
+  id: string; product: string; type: 'Input'|'Finished'; qty: number; unit: string;
+  expiry: string; qc: 'Released'|'Hold'|'Pending'; source: string; batchId?: string;
+  sourceLotIds?: string[]; sku?: string; branch?: string; stockPosted?: boolean;
+}
+export interface StockItem { sku: string; product: string; branch: string; onHand: number; reserved: number; expiry: string; status: 'OK'|'Low'|'Near Expiry'; lotIds?: string[]; }
+export interface Order { id: string; customer: string; branch: string; items: number; total: number; status: 'Pending'|'Approved'|'Dispatched'|'Delivered'|'Overdue'; date: string; }
+export type WorkOrderType = 'PM'|'Breakdown'|'Corrective'|'Inspection';
+export type WorkOrderStatus = 'Open'|'Scheduled'|'In Progress'|'Done'|'Overdue';
+export interface SpareUsage { sku: string; name: string; qty: number; unitCost: number; }
+export interface WorkOrder {
+  id: string; asset: string; line?: string; type: WorkOrderType;
+  priority: 'High'|'Medium'|'Low'; status: WorkOrderStatus; due: string;
+  technician: string; description?: string; openedAt?: string; startedAt?: string;
+  completedAt?: string; downtimeMin?: number; notes?: string; spares?: SpareUsage[]; source?: string;
+}
+export interface DowntimeEvent {
+  id: string; batchId?: string; line: string;
+  category: 'Breakdown'|'Changeover'|'CIP/Sanitation'|'Material Shortage'|'Quality Hold'|'Utility'|'No Demand'|'Other';
+  reason: string; date: string; start: string; end?: string; endDate?: string;
+  shift?: 'Day'|'Night'; durationMin: number; loggedBy: string; workOrderId?: string; impact: 'High'|'Medium'|'Low';
+}
+export interface SparePart { sku: string; name: string; asset: string; onHand: number; reorderPoint: number; unit: string; location: string; unitCost: number; }
+export interface PMSchedule { id: string; asset: string; line: string; task: string; frequency: 'Daily'|'Weekly'|'Monthly'|'Quarterly'; lastDone: string; nextDue: string; assignedTo: string; }
+export interface RawMaterial { id: string; name: string; sku: string; category: string; unit: string; onHand: number; reorderPoint: number; expiry?: string; supplier?: string; location: string; status: 'OK'|'Low'|'Out'|'Near Expiry'; lastReceived?: string; unitCost: number; }
+export interface RawMaterialMovement { id: string; rawMaterialId: string; name: string; sku: string; type: 'Receive'|'Issue'|'Adjust'; qty: number; before: number; after: number; reason: string; reference?: string; by: string; at: string; }
