@@ -261,14 +261,26 @@ function farmerRows(db: DB, scope: ReportScope, branch: string) {
     });
 }
 
+function resolveLotLinks(db: DB, l: { id: string; batchId?: string; source: string; sourceLotIds?: string[] }) {
+  const batch = db.batches.find(b => b.id === l.batchId || b.lotId === l.id || l.source.includes(b.id));
+  const delivery = db.deliveries.find(d => d.lot === l.id || l.source.includes(d.id));
+  return { batch, delivery };
+}
+
 function traceRows(db: DB, branch: string) {
+  const stockByLotId = new Map<string, typeof db.stock>();
+  for (const s of db.stock) {
+    for (const lid of s.lotIds ?? []) {
+      if (!stockByLotId.has(lid)) stockByLotId.set(lid, []);
+      stockByLotId.get(lid)!.push(s);
+    }
+  }
   return db.lots
     .filter(l => inBranch(branch, l.branch))
     .sort((a, b) => b.id.localeCompare(a.id))
     .map(l => {
-      const batch = db.batches.find(b => b.id === l.batchId || b.lotId === l.id || l.source.includes(b.id));
-      const delivery = db.deliveries.find(d => d.lot === l.id || l.source.includes(d.id));
-      const stock = db.stock.filter(s => (s.lotIds || []).includes(l.id));
+      const { batch, delivery } = resolveLotLinks(db, l);
+      const stock = stockByLotId.get(l.id) ?? [];
       const inputs = l.sourceLotIds?.length ? l.sourceLotIds : batch?.inputsUsed?.map(u => u.lotId) || [];
       return {
         Lot: l.id,
@@ -384,8 +396,7 @@ function complianceRows(db: DB, branch: string) {
     .filter(l => inBranch(branch, l.branch))
     .sort((a, b) => b.id.localeCompare(a.id))
     .map(l => {
-      const batch = db.batches.find(b => b.id === l.batchId || b.lotId === l.id || l.source.includes(b.id));
-      const delivery = db.deliveries.find(d => d.lot === l.id || l.source.includes(d.id));
+      const { batch, delivery } = resolveLotLinks(db, l);
       const stock = db.stock.filter(s => (s.lotIds || []).includes(l.id));
       const evidence = [
         delivery ? `GRN ${delivery.id}` : "",
@@ -471,14 +482,20 @@ export function buildDocuments(db: DB, scope: ReportScope, branch: string): Oper
       note: b.notes,
     });
   }
+  const batchByLotId = new Map(db.batches.flatMap(b => [
+    b.lotId ? [b.lotId, b] as const : null,
+    [b.id, b] as const,
+  ].filter(Boolean) as [string, typeof b][]));
+  const deliveryByLotId = new Map(db.deliveries.map(d => [d.lot, d]));
+
   for (const l of db.lots.filter(x => {
-    const batch = db.batches.find(b => b.id === x.batchId || b.lotId === x.id || x.source.includes(b.id));
-    const delivery = db.deliveries.find(d => d.lot === x.id || x.source.includes(d.id));
+    const batch = batchByLotId.get(x.id) ?? batchByLotId.get(x.batchId ?? '') ?? db.batches.find(b => x.source.includes(b.id));
+    const delivery = deliveryByLotId.get(x.id) ?? db.deliveries.find(d => x.source.includes(d.id));
     const date = batch?.date || delivery?.date || "";
     return inBranch(branch, x.branch) && (scope.all || (!!date && inScope(date, scope)));
   })) {
-    const batch = db.batches.find(b => b.id === l.batchId || b.lotId === l.id || l.source.includes(b.id));
-    const delivery = db.deliveries.find(d => d.lot === l.id || l.source.includes(d.id));
+    const batch = batchByLotId.get(l.id) ?? batchByLotId.get(l.batchId ?? '') ?? db.batches.find(b => l.source.includes(b.id));
+    const delivery = deliveryByLotId.get(l.id) ?? db.deliveries.find(d => l.source.includes(d.id));
     docs.push({
       id: `COA-${l.id}`,
       kind: l.type === "Finished" && l.qc === "Released" ? "Certificate of Analysis" : "Lot QC Record",

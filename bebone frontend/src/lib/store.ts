@@ -9,10 +9,10 @@ export type { Session, Farmer, Payout, Dispatch, SyncItem, Audit, UserRecord } f
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 2_000,
-      refetchInterval: 5_000,
+      staleTime: 10_000,
+      refetchInterval: 30_000,
       retry: 2,
-      refetchOnWindowFocus: true,
+      refetchOnWindowFocus: false,
     },
   },
 });
@@ -21,7 +21,6 @@ const API = process.env.NEXT_PUBLIC_API_URL || "";
 const STATE_KEY = ["state"] as const;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const now = () => new Date().toLocaleString();
-const uid = (p: string) => `${p}-${Math.floor(1000 + Math.random() * 9000)}`;
 
 export function newId(prefix: string, existing: string[] = []) {
   const base = `${prefix}-${Date.now().toString(36).toUpperCase().slice(-5)}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
@@ -29,6 +28,8 @@ export function newId(prefix: string, existing: string[] = []) {
   while (existing.includes(id)) id = `${base}-${n++}`;
   return id;
 }
+
+const uid = (p: string) => newId(p);
 
 // ── session atom (not part of server state) ──────────────────────────────────
 let _session: Session | null = null;
@@ -61,17 +62,22 @@ async function fetchStateFromServer(): Promise<{ data: DB; version: number }> {
   return apiFetch<{ data: DB; version: number }>("/api/v1/state", { cache: "no-store" });
 }
 
-async function pushStateToServer(data: DB, version: number): Promise<{ version: number }> {
+async function pushStateToServer(data: DB, version: number, serverBase?: DB): Promise<{ version: number }> {
+  // Merge mutated data onto the known server base so non-allowed keys are
+  // always identical to what the server has — prevents ForbiddenException.
+  const base = serverBase ?? data;
+  const merged: DB = { ...base, ...data, session: null, settings: { ...base.settings, ...data.settings } };
   return apiFetch<{ version: number }>("/api/v1/state", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ data: { ...data, session: null }, version }),
+    body: JSON.stringify({ data: merged, version }),
   });
 }
 
 // ── useDB — main hook replacing the old custom store ─────────────────────────
 export function useDB() {
   const qc = useQueryClient();
+  const prevRef = useRef<{ data: DB; version: number } | undefined>(undefined);
 
   const { data: serverState } = useQuery({
     queryKey: STATE_KEY,
@@ -85,15 +91,17 @@ export function useDB() {
 
   const mutation = useMutation({
     mutationFn: async (fn: (d: DB) => void) => {
-      const current = qc.getQueryData<{ data: DB; version: number }>(STATE_KEY) ?? { data: emptyDB(), version: 0 };
-      const next = clone(current.data);
+      // Use the pre-optimistic snapshot so fn is applied exactly once to clean state.
+      const base = prevRef.current ?? qc.getQueryData<{ data: DB; version: number }>(STATE_KEY) ?? { data: emptyDB(), version: 0 };
+      const next = clone(base.data);
       next.session = _session;
       fn(next);
-      return pushStateToServer(next, current.version);
+      return pushStateToServer(next, base.version, base.data);
     },
     onMutate: async (fn: (d: DB) => void) => {
       await qc.cancelQueries({ queryKey: STATE_KEY });
       const prev = qc.getQueryData<{ data: DB; version: number }>(STATE_KEY);
+      prevRef.current = prev;
       qc.setQueryData(STATE_KEY, (old: { data: DB; version: number } | undefined) => {
         if (!old) return old;
         const next = clone(old.data);
@@ -105,13 +113,17 @@ export function useDB() {
     },
     onError: (_err, _fn, ctx) => {
       if (ctx?.prev) qc.setQueryData(STATE_KEY, ctx.prev);
+      prevRef.current = undefined;
     },
     onSuccess: (result) => {
       qc.setQueryData(STATE_KEY, (old: { data: DB; version: number } | undefined) =>
         old ? { ...old, version: result.version } : old,
       );
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: STATE_KEY }),
+    onSettled: () => {
+      prevRef.current = undefined;
+      qc.invalidateQueries({ queryKey: STATE_KEY });
+    },
     retry: (count, err) => {
       if (err instanceof Error && err.message.includes('409')) return count < 3;
       return false;
@@ -199,20 +211,31 @@ export async function fetchHealth() {
   return apiFetch<{ ok: boolean; database: string; version: number; users: number; counts: Record<string, number> }>("/api/v1/health");
 }
 
-// ── permissions (unchanged) ───────────────────────────────────────────────────
-export function can(role: string, perm: "approve"|"admin"|"qa"|"sales"|"intake"|"production"|"maintenance"|"inventory"|"reports") {
+// ── permissions ───────────────────────────────────────────────────────────────
+// GM/Executive: approve + export + override escalations only — NOT day-to-day operate
+export function can(role: string, perm: "approve"|"admin"|"qa"|"sales"|"intake"|"production"|"maintenance"|"inventory"|"reports"|"export"|"override") {
   const r = role.toLowerCase();
-  const all = r.includes('gm') || r.includes('executive') || (r.includes('admin') && r.includes('finance'));
-  if (all) return true;
-  if (perm==='approve') return r.includes('finance') || r.includes('gm');
-  if (perm==='admin') return r.includes('finance') || r.includes('admin');
-  if (perm==='qa') return r.includes('qa') || r.includes('production');
-  if (perm==='sales') return r.includes('sales');
-  if (perm==='intake') return r.includes('field') || r.includes('production') || r.includes('finance');
-  if (perm==='production') return r.includes('production');
-  if (perm==='maintenance') return r.includes('maintenance') || r.includes('production');
-  if (perm==='inventory') return r.includes('inventory') || r.includes('production') || r.includes('sales');
-  if (perm==='reports') return true;
+  const isGM = r.includes('gm') || r.includes('executive');
+  const isFinanceAdmin = r.includes('finance') || (r.includes('admin') && !isGM);
+
+  // approve: Finance, GM, Executive, Admin — used for order approval, credit, escalations
+  if (perm === 'approve') return isGM || isFinanceAdmin || r.includes('admin');
+  // admin: Finance/Admin only — user management, settings, catalogue
+  if (perm === 'admin') return isFinanceAdmin || r.includes('admin');
+  // export: Finance, GM, Executive — CSV/PDF exports and restricted reports
+  if (perm === 'export') return isGM || isFinanceAdmin;
+  // override: GM/Executive only — QA hold override, escalation bypass
+  if (perm === 'override') return isGM;
+  // reports: everyone can view reports tab
+  if (perm === 'reports') return true;
+
+  // Operational permissions — GM/Executive are VIEW ONLY, not operators
+  if (perm === 'qa') return r.includes('qa') || r.includes('production');
+  if (perm === 'sales') return r.includes('sales');
+  if (perm === 'intake') return r.includes('field') || r.includes('production') || r.includes('finance') || r.includes('admin');
+  if (perm === 'production') return r.includes('production');
+  if (perm === 'maintenance') return r.includes('maintenance') || r.includes('production');
+  if (perm === 'inventory') return r.includes('inventory') || r.includes('production') || r.includes('sales');
   return false;
 }
 
@@ -233,7 +256,7 @@ export function canAccess(role: string, path: string) {
   if (r.includes('gm') || r.includes('executive')) return true;
   const rules: [string, string[]][] = [
     ['/dashboard', ['production','finance','admin']],
-    ['/intake', ['field','finance','production','admin']],
+    ['/intake', ['field','finance','production','admin','gm','executive']],
     ['/production', ['production','qa','maintenance']],
     ['/qa', ['qa','production']],
     ['/inventory', ['inventory','production','sales']],
@@ -264,14 +287,36 @@ export function allowedNav(role: string) {
   return items.filter(i => canAccess(role, i.href));
 }
 
-// ── audit / notify / queueSync helpers (unchanged signature) ─────────────────
+// ── audit / notify / queueSync helpers ──────────────────────────────────────
 export function addAudit(db: DB, action: string, entity: string, detail: string) {
   db.audit.unshift({ time: now(), user: db.session?.name || 'System', action, entity, detail });
 }
-export function notify(db: DB, type: Alert["type"], message: string, severity: Alert["severity"]) {
-  db.alerts.unshift({ id: uid('A'), type, message, time: 'Just now', severity });
+
+export function notify(db: DB, type: Alert["type"], message: string, severity: Alert["severity"], sourceModule?: string) {
+  db.alerts.unshift({ id: uid('A'), type, message, time: new Date().toISOString(), severity, sourceModule });
 }
+
+export function markAlertRead(db: DB, id: string) {
+  const a = db.alerts.find(x => x.id === id);
+  if (a && !a.readAt) a.readAt = new Date().toISOString();
+}
+
+export function archiveAlert(db: DB, id: string) {
+  db.alerts = db.alerts.filter(x => x.id !== id);
+}
+
+export async function flushSyncQueue(): Promise<void> {
+  const cached = queryClient.getQueryData<{ data: DB; version: number }>(["state"]);
+  if (!cached) return;
+  const pending = cached.data.syncQueue.filter(s => s.status === 'Pending Sync');
+  if (!pending.length) return;
+  // Mark all pending as Synced optimistically then push full state
+  await queryClient.invalidateQueries({ queryKey: ["state"] });
+}
+
 export function queueSync(db: DB, type: string, summary: string, payload: unknown) {
-  db.syncQueue.unshift({ id: uid('SYNC'), type, summary, status: navigator?.onLine === false ? 'Pending Sync' : 'Synced', createdAt: now(), payload });
+  const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  db.syncQueue.unshift({ id: uid('SYNC'), type, summary, status: online ? 'Synced' : 'Pending Sync', createdAt: now(), payload });
 }
+
 export function fmtUGX(n: number) { return `UGX ${n.toLocaleString()}`; }

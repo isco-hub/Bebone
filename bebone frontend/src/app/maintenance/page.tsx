@@ -59,7 +59,9 @@ export default function MaintenancePage() {
   const today = todayISO();
   const role = db.session?.role || "";
   const user = db.session?.name || "System";
-  const canOperate = can(role, "maintenance") || role.toLowerCase().includes("gm");
+  const canOperate = can(role, "maintenance"); // GM cannot operate — view only
+  const isGM = role.toLowerCase().includes("gm") || role.toLowerCase().includes("executive");
+  const canOverride = isGM; // GM can approve large transfers / escalations but not create WOs
 
   const workOrders = db.workOrders ?? [];
   const downtimeEvents = db.downtimeEvents ?? [];
@@ -197,7 +199,7 @@ export default function MaintenancePage() {
           loggedBy: user, workOrderId: id,
           impact: form.priority === "High" ? "High" : "Medium",
         });
-        notify(d, "downtime", `Breakdown on ${form.line}. WO ${id} in progress.`, "high");
+        notify(d, "downtime", `Breakdown on ${form.line}. WO ${id} in progress.`, "high", "maintenance");
       }
       addAudit(d, "CREATE", `Work order ${id}`, `${wo.type} · ${wo.asset} · ${wo.priority}${form.rootCause ? ` · RC: ${form.rootCause}` : ""}`);
     });
@@ -212,7 +214,7 @@ export default function MaintenancePage() {
       w.status = "In Progress";
       w.startedAt = new Date().toLocaleString();
       addAudit(d, "START", `Work order ${id}`, `${w.asset} started by ${w.technician}`);
-      notify(d, "downtime", `WO ${id} started for ${w.asset}.`, "low");
+      notify(d, "downtime", `WO ${id} started for ${w.asset}.`, "low", "maintenance");
     });
   };
 
@@ -251,7 +253,7 @@ export default function MaintenancePage() {
         if (!d.spareMovements) d.spareMovements = [];
         d.spareMovements.unshift({ id: newId("SM", d.spareMovements.map(m => m.id)), sku: part.sku, name: part.name, type: "Issue", qty, before, after: part.onHand, reason: `WO ${w.id} completion`, woId: w.id, by: user, at: completedAt });
         addAudit(d, "SPARES ISSUE", `WO ${w.id}`, `${qty} × ${part.name}`);
-        if (part.onHand <= part.reorderPoint) notify(d, "stock", `${part.name} at/below reorder point (${part.onHand} ${part.unit} left).`, "high");
+        if (part.onHand <= part.reorderPoint) notify(d, "stock", `${part.name} at/below reorder point (${part.onHand} ${part.unit} left).`, "high", "maintenance");
       }
       const active = d.downtimeEvents.find(x => x.workOrderId === w.id && !x.end);
       if (active) {
@@ -261,7 +263,7 @@ export default function MaintenancePage() {
         active.durationMin = Math.max(elapsed, mins);
       }
       addAudit(d, "COMPLETE", `WO ${w.id}`, `${w.asset} · downtime ${fmtDuration(mins)}`);
-      notify(d, "downtime", `WO ${w.id} completed for ${w.asset}. Downtime ${fmtDuration(mins)}.`, "low");
+      notify(d, "downtime", `WO ${w.id} completed for ${w.asset}. Downtime ${fmtDuration(mins)}.`, "low", "maintenance");
       queueSync(d, "WOComplete", `WO ${w.id} done`, { woId: w.id });
     });
     setCompleteOpen(false);
@@ -279,7 +281,7 @@ export default function MaintenancePage() {
       };
       d.workOrders.unshift(wo);
       addAudit(d, "CREATE", `WO ${id}`, `PM from ${p.id}: ${p.task}`);
-      notify(d, "downtime", `PM WO ${id} created for ${p.asset} (due ${p.nextDue}).`, "medium");
+      notify(d, "downtime", `PM WO ${id} created for ${p.asset} (due ${p.nextDue}).`, "medium", "maintenance");
     });
   };
 
@@ -289,7 +291,7 @@ export default function MaintenancePage() {
     row.lastDone = today;
     row.nextDue = nextPMDate(today, row.frequency);
     addAudit(d, "PM DONE", `PM ${p.id}`, `${row.task} · next due ${row.nextDue}`);
-    notify(d, "downtime", `PM ${p.id} done. Next due ${row.nextDue}.`, "low");
+    notify(d, "downtime", `PM ${p.id} done. Next due ${row.nextDue}.`, "low", "maintenance");
   });
 
   // W2 fix — spare modal receives the actual part clicked
@@ -316,7 +318,7 @@ export default function MaintenancePage() {
         if (wo) { wo.spares = wo.spares || []; wo.spares.push({ sku: part.sku, name: part.name, qty, unitCost: part.unitCost }); }
       }
       addAudit(d, spareForm.mode === "issue" ? "SPARES ISSUE" : "SPARES RECEIVE", part.sku, `${qty} × ${part.name} · ${spareForm.reason || "store adjustment"}`);
-      if (part.onHand <= part.reorderPoint) notify(d, "stock", `${part.name} at/below reorder point (${part.onHand} ${part.unit} left).`, "high");
+      if (part.onHand <= part.reorderPoint) notify(d, "stock", `${part.name} at/below reorder point (${part.onHand} ${part.unit} left).`, "high", "maintenance");
     });
     setSpareOpen(false);
   };

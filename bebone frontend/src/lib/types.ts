@@ -7,8 +7,14 @@ export interface User {
 }
 
 export interface KPI { label: string; value: string; change: string; tone: 'good'|'warn'|'bad'|'neutral'; }
-export interface Alert { id: string; type: 'stock'|'downtime'|'qa'|'payout'|'expiry'|'sync'; message: string; time: string; severity: 'high'|'medium'|'low'; }
-export interface Delivery { id: string; farmer: string; crop: string; netKg: number; grade: string; amount: number; status: 'Pending QC'|'Accepted'|'Paid'|'Rejected'; date: string; lot: string; }
+export interface Alert { id: string; type: 'stock'|'downtime'|'qa'|'payout'|'expiry'|'sync'; message: string; time: string; severity: 'high'|'medium'|'low'; readAt?: string; sourceModule?: string; }
+export interface Delivery { id: string; farmer: string; crop: string; netKg: number; grade: string; amount: number; status: 'Pending QC'|'Accepted'|'Paid'|'Rejected'; date: string; lot: string;
+  vehiclePlate?: string;
+  storageLocation?: string;
+  tempOnArrival?: number;
+  physicalReceiptAt?: string;
+  physicalReceivedBy?: string;
+}
 export interface InputUsage { lotId: string; product: string; qty: number; unit: string; }
 export interface Batch {
   id: string;
@@ -87,6 +93,8 @@ export interface StockItem { sku: string; product: string; branch: string; onHan
 export interface StockTransfer { id: string; sku: string; product: string; from: string; to: string; qty: number; lotIds: string[]; transferredBy: string; transferredAt: string; note?: string; }
 export interface StockAdjustmentLog { id: string; sku: string; product: string; branch: string; before: number; after: number; delta: number; reason: string; adjustedBy: string; adjustedAt: string; }
 export interface OrderLine { sku: string; product: string; qty: number; unitPrice: number; }
+export interface StorageLocation { id: string; name: string; type: 'Cold Room'|'Dry Store'|'Open Bay'|'Processing Area'; capacity: number; unit: string; active: boolean; }
+export interface ChaseEntry { date: string; by: string; note: string; }
 export interface Order {
   id: string;
   customer: string;
@@ -102,6 +110,8 @@ export interface Order {
   date: string;
   notes?: string;
   createdBy?: string;
+  chaseLog?: ChaseEntry[];
+  trusted?: boolean;
 }
 export type WorkOrderType = 'PM'|'Breakdown'|'Corrective'|'Inspection';
 export type WorkOrderStatus = 'Open'|'Scheduled'|'In Progress'|'Done'|'Overdue';

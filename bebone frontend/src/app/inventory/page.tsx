@@ -41,7 +41,7 @@ function Pager({ page, total, onPage }: { page: number; total: number; onPage: (
   );
 }
 
-type Tab = "stock" | "rawmaterials" | "cyclecount" | "transfers" | "adjustments" | "receive";
+type Tab = "stock" | "rawmaterials" | "cyclecount" | "transfers" | "adjustments" | "receive" | "arrived";
 
 // Cycle count types
 type CountSheet = { sku: string; branch: string; product: string; systemQty: number; countedQty: string; note: string }[];
@@ -50,8 +50,10 @@ export default function InventoryPage() {
   const { db, update } = useDB();
   const role = db.session?.role || "";
   const user = db.session?.name || "System";
-  const canInv = can(role, "inventory") || can(role, "admin");
-  const canApprove = role.toLowerCase().includes("finance") || role.toLowerCase().includes("gm") || role.toLowerCase().includes("executive");
+  const canInv = can(role, "inventory") || can(role, "admin");  // operators only
+  const canApprove = can(role, "approve");  // Finance/GM — large adjustments + transfers only
+  const canExport = can(role, "export");    // Finance/GM — CSV exports
+  const isGM = role.toLowerCase().includes("gm") || role.toLowerCase().includes("executive");
 
   // safe aliases
   const stock = db.stock ?? [];
@@ -90,6 +92,8 @@ export default function InventoryPage() {
 
   // ── goods receipt state ───────────────────────────────────────────────────
   const [receiveForm, setReceiveForm] = useState<{ lotId: string; qty: string; branch: string } | null>(null);
+  const [rmReceiptForm, setRmReceiptForm] = useState<{ lotId: string; qty: string; branch: string } | null>(null);
+  const [physicalReceiptForm, setPhysicalReceiptForm] = useState<{ deliveryId: string; notes: string } | null>(null);
 
   // ── raw material state ────────────────────────────────────────────────────
   const [rmOpen, setRmOpen] = useState(false);
@@ -134,6 +138,9 @@ export default function InventoryPage() {
   const pagedRM = useMemo(() => filteredRM.slice((rmPage - 1) * PAGE, rmPage * PAGE), [filteredRM, rmPage]);
 
   const unpostedLots = useMemo(() => lots.filter(l => l.type === "Finished" && l.qc === "Released" && !l.stockPosted), [lots]);
+  const pendingInputLots = useMemo(() => lots.filter(l => l.type === "Input" && l.qc === "Released" && l.stockPosted === false), [lots]);
+  // deliveries physically on-site but not yet confirmed by Inventory Manager
+  const arrivedDeliveries = useMemo(() => (db.deliveries ?? []).filter(d => !d.physicalReceiptAt), [db.deliveries]);
 
   // scan lookup across lots and stock
   const scanResult = useMemo(() => scan
@@ -182,6 +189,70 @@ export default function InventoryPage() {
       queueSync(d, "GoodsReceipt", `${sku} +${qty} from lot ${lot.id}`, { lotId: lot.id });
     });
     setReceiveForm(null);
+  };
+
+  // Raw material receipt from QA-released Input lot
+  const postRawMaterialFromLot = (lotId: string, qty: number, branch: string) => {
+    if (!qty || qty <= 0) { alert("Enter a valid quantity."); return; }
+    if (!branch.trim()) { alert("Select a destination branch."); return; }
+    update(d => {
+      const lot = d.lots.find(l => l.id === lotId);
+      if (!lot || lot.type !== "Input" || lot.qc !== "Released") return;
+      // derive a clean material name from the lot product (strip " (Raw)" suffix if present)
+      const matName = lot.product.replace(/\s*\(Raw\)\s*$/i, "").trim();
+      const matSku = `RM-${matName.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 20)}`;
+      if (!d.rawMaterials) d.rawMaterials = [];
+      if (!d.rawMaterialMovements) d.rawMaterialMovements = [];
+      // find or create the raw material master record
+      let mat = d.rawMaterials.find(m => m.sku === matSku);
+      if (!mat) {
+        mat = {
+          id: newId("RM", d.rawMaterials.map(m => m.id)),
+          name: matName, sku: matSku,
+          category: "Fruit Pulp", unit: lot.unit,
+          onHand: 0, reorderPoint: 100,
+          expiry: lot.expiry, supplier: lot.source,
+          location: branch, unitCost: 0, status: "OK",
+        };
+        d.rawMaterials.push(mat);
+      }
+      const before = mat.onHand;
+      mat.onHand += qty;
+      mat.lastReceived = todayISO();
+      mat.status = mat.onHand === 0 ? "Out" : mat.onHand <= mat.reorderPoint ? "Low" : "OK";
+      // movement record
+      const mvId = newId("RMM", d.rawMaterialMovements.map(m => m.id));
+      d.rawMaterialMovements.unshift({
+        id: mvId, rawMaterialId: mat.id, name: mat.name, sku: mat.sku,
+        type: "Receive", qty, before, after: mat.onHand,
+        reason: `QA-released lot ${lot.id} — approved by ${user}`,
+        reference: lot.id, by: user, at: new Date().toLocaleString(),
+      });
+      // mark lot as posted so it leaves the queue
+      lot.stockPosted = true;
+      addAudit(d, "RM_RECEIPT", mat.sku, `+${qty} ${mat.unit} from lot ${lot.id} → ${branch} approved by ${user}`);
+      notify(d, "stock", `Raw material receipt approved: ${qty} ${mat.unit} of ${mat.name} from lot ${lot.id} posted to ${branch}.`, "low");
+      queueSync(d, "RMReceipt", `${mat.sku} +${qty} from lot ${lot.id}`, { lotId: lot.id });
+    });
+    setRmReceiptForm(null);
+  };
+
+  // Confirm physical receipt of a delivery (Inventory Manager stamps arrival before QA)
+  const confirmPhysicalReceipt = () => {
+    if (!physicalReceiptForm) return;
+    update(d => {
+      const del = d.deliveries.find(x => x.id === physicalReceiptForm.deliveryId);
+      if (!del) return;
+      del.physicalReceiptAt = new Date().toLocaleString();
+      del.physicalReceivedBy = user;
+      addAudit(d, "PHYSICAL_RECEIPT", del.id,
+        `${del.netKg}kg ${del.crop} from ${del.farmer} physically received at ${del.storageLocation || "—"}${physicalReceiptForm.notes ? ` · ${physicalReceiptForm.notes}` : ""}`);
+      notify(d, "stock",
+        `Physical receipt confirmed: ${del.netKg}kg ${del.crop} (${del.id}) stored at ${del.storageLocation || "—"}. Pending QA inspection.`,
+        "low");
+      queueSync(d, "PhysicalReceipt", `${del.id} ${del.crop} ${del.netKg}kg`, { id: del.id });
+    });
+    setPhysicalReceiptForm(null);
   };
 
   // W2 fix: adjustment requires reason note + approval for large deltas
@@ -371,6 +442,11 @@ export default function InventoryPage() {
         </div>
       }
     >
+      {isGM && (
+        <div className="mb-4 rounded-xl bg-blue-50 border border-blue-200 px-4 py-3 text-sm text-blue-700">
+          GM view — read access across all stock + approve large adjustments/transfers. Inventory operations require Inventory Manager.
+        </div>
+      )}
       {/* KPI strip — W7: includes stock value */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-5">
         {[
@@ -412,7 +488,8 @@ export default function InventoryPage() {
               ["cyclecount", "Cycle Count"],
               ["transfers", "Transfers"],
               ["adjustments", "Adjustments"],
-              ["receive", `Goods Receipt${unpostedLots.length ? ` (${unpostedLots.length})` : ""}`],
+              ["arrived", `Arrived${arrivedDeliveries.length ? ` (${arrivedDeliveries.length})` : ""}`],
+              ["receive", `Goods Receipt${(unpostedLots.length + pendingInputLots.length) ? ` (${unpostedLots.length + pendingInputLots.length})` : ""}`],
             ] as [Tab, string][]).map(([t, label]) => (
               <button key={t} onClick={() => setTab(t)}
                 className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap ${tab === t ? "bg-amber-700 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}>
@@ -513,7 +590,7 @@ export default function InventoryPage() {
                         <div className="flex gap-2">
                           <button className="text-xs text-green-700 font-semibold" onClick={() => { setRmMoveOpen(m); setRmMoveForm({ type: "Receive", qty: "", reason: "", reference: "" }); }}>Receive</button>
                           <button className="text-xs text-amber-700 font-semibold" onClick={() => { setRmMoveOpen(m); setRmMoveForm({ type: "Issue", qty: "", reason: "", reference: "" }); }}>Issue</button>
-                          {canInv && <button className="text-xs text-slate-500 font-semibold" onClick={() => { setRmForm({ id: m.id, name: m.name, sku: m.sku, category: m.category, unit: m.unit, onHand: m.onHand, reorderPoint: m.reorderPoint, expiry: m.expiry || "", supplier: m.supplier || "", location: m.location, unitCost: m.unitCost }); setRmOpen(true); }}>Edit</button>}
+              {canInv && <button className="text-xs text-slate-500 font-semibold" onClick={() => { setRmForm({ id: m.id, name: m.name, sku: m.sku, category: m.category, unit: m.unit, onHand: m.onHand, reorderPoint: m.reorderPoint, expiry: m.expiry || "", supplier: m.supplier || "", location: m.location, unitCost: m.unitCost }); setRmOpen(true); }}>Edit</button>}
                         </div>
                       </td>
                     </tr>
@@ -725,31 +802,43 @@ export default function InventoryPage() {
           </div>
         )}
 
-        {/* ── GOODS RECEIPT TAB — W3, W10 ── */}
-        {tab === "receive" && (
-          <div className="p-5">
-            {!unpostedLots.length
-              ? <p className="text-sm text-slate-500">No released finished-goods lots pending receipt. Lots appear here once QA releases them.</p>
+        {/* ── ARRIVED TAB — deliveries physically on-site, pending IM confirmation ── */}
+        {tab === "arrived" && (
+          <div className="p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-semibold text-slate-800">Physically Arrived Deliveries</h3>
+                <p className="text-xs text-slate-500">Deliveries recorded by Field Officers that are on-site but not yet confirmed by Inventory. Confirm receipt to notify QA for inspection.</p>
+              </div>
+              {arrivedDeliveries.length > 0 && (
+                <span className="text-xs font-semibold px-2 py-1 rounded-full bg-blue-100 text-blue-800">{arrivedDeliveries.length} awaiting confirmation</span>
+              )}
+            </div>
+            {!arrivedDeliveries.length
+              ? <p className="text-sm text-slate-500 py-3">No unconfirmed deliveries. All arrivals have been physically received.</p>
               : (
                 <div className="table-wrap">
                   <table className="data">
-                    <thead><tr><th>Lot ID</th><th>Product</th><th>SKU</th><th>Available Qty</th><th>Unit</th><th>Expiry</th><th>Lot Branch</th><th>Batch</th><th>Action</th></tr></thead>
+                    <thead><tr><th>Delivery ID</th><th>Farmer</th><th>Crop</th><th>Net (kg)</th><th>Grade</th><th>Storage Location</th><th>Vehicle</th><th>Temp (°C)</th><th>Date</th><th>Action</th></tr></thead>
                     <tbody>
-                      {unpostedLots.map(l => (
-                        <tr key={l.id}>
-                          <td className="font-mono text-xs font-medium">{l.id}</td>
-                          <td>{l.product}</td>
-                          <td className="font-mono text-xs">{l.sku || "—"}</td>
-                          <td>{l.qty.toLocaleString()}</td>
-                          <td>{l.unit}</td>
-                          <td>{l.expiry}</td>
-                          <td>{l.branch || "—"}</td>
-                          <td className="text-xs text-slate-500">{l.batchId || "—"}</td>
+                      {arrivedDeliveries.map(del => (
+                        <tr key={del.id}>
+                          <td className="font-mono text-xs font-medium">{del.id}</td>
+                          <td>{del.farmer}</td>
+                          <td>{del.crop}</td>
+                          <td className="font-semibold">{del.netKg.toLocaleString()}</td>
+                          <td>{del.grade}</td>
+                          <td>{del.storageLocation || <span className="text-slate-400">—</span>}</td>
+                          <td className="text-xs">{del.vehiclePlate || <span className="text-slate-400">—</span>}</td>
+                          <td className="text-xs">{del.tempOnArrival != null ? `${del.tempOnArrival}°C` : <span className="text-slate-400">—</span>}</td>
+                          <td className="text-xs">{del.date}</td>
                           <td>
-                            <button className="text-xs text-emerald-700 font-semibold"
-                              onClick={() => setReceiveForm({ lotId: l.id, qty: String(l.qty), branch: l.branch || db.session?.branch || "" })}>
-                              Post to Stock
-                            </button>
+                            {canInv
+                              ? <button className="text-xs text-blue-700 font-semibold"
+                                  onClick={() => setPhysicalReceiptForm({ deliveryId: del.id, notes: "" })}>
+                                  Confirm Receipt
+                                </button>
+                              : <span className="text-xs text-slate-400">No permission</span>}
                           </td>
                         </tr>
                       ))}
@@ -757,6 +846,89 @@ export default function InventoryPage() {
                   </table>
                 </div>
               )}
+          </div>
+        )}
+
+        {/* ── GOODS RECEIPT TAB — finished goods + raw material input lots ── */}
+        {tab === "receive" && (
+          <div className="p-5 space-y-6">
+
+            {/* ── Raw Material Input Lots (from Field Officer → QA → here) ── */}
+            <div>
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <h3 className="font-semibold text-slate-800">Raw Material Receipts</h3>
+                  <p className="text-xs text-slate-500">Input lots released by QA — approve to post into Raw Materials inventory.</p>
+                </div>
+                {pendingInputLots.length > 0 && (
+                  <span className="text-xs font-semibold px-2 py-1 rounded-full bg-amber-100 text-amber-800">{pendingInputLots.length} pending</span>
+                )}
+              </div>
+              {!pendingInputLots.length
+                ? <p className="text-sm text-slate-500 py-3">No input lots pending receipt. They appear here once QA releases a farmer delivery lot.</p>
+                : (
+                  <div className="table-wrap">
+                    <table className="data">
+                      <thead><tr><th>Lot ID</th><th>Material</th><th>Source</th><th>QC Released Qty</th><th>Unit</th><th>Expiry</th><th>Action</th></tr></thead>
+                      <tbody>
+                        {pendingInputLots.map(l => (
+                          <tr key={l.id}>
+                            <td className="font-mono text-xs font-medium">{l.id}</td>
+                            <td>{l.product.replace(/\s*\(Raw\)\s*$/i, "")}</td>
+                            <td className="text-xs text-slate-500">{l.source}</td>
+                            <td className="font-semibold">{l.qty.toLocaleString()}</td>
+                            <td>{l.unit}</td>
+                            <td className="text-xs">{l.expiry}</td>
+                            <td>
+                              <button className="text-xs text-emerald-700 font-semibold"
+                                onClick={() => setRmReceiptForm({ lotId: l.id, qty: String(l.qty), branch: db.session?.branch || "Lira Plant" })}>
+                                Approve Receipt
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+            </div>
+
+            {/* ── Finished Goods Lots ── */}
+            <div>
+              <div className="mb-3">
+                <h3 className="font-semibold text-slate-800">Finished Goods Receipts</h3>
+                <p className="text-xs text-slate-500">Released finished lots pending warehouse stock posting.</p>
+              </div>
+              {!unpostedLots.length
+                ? <p className="text-sm text-slate-500 py-3">No released finished-goods lots pending receipt.</p>
+                : (
+                  <div className="table-wrap">
+                    <table className="data">
+                      <thead><tr><th>Lot ID</th><th>Product</th><th>SKU</th><th>Available Qty</th><th>Unit</th><th>Expiry</th><th>Lot Branch</th><th>Batch</th><th>Action</th></tr></thead>
+                      <tbody>
+                        {unpostedLots.map(l => (
+                          <tr key={l.id}>
+                            <td className="font-mono text-xs font-medium">{l.id}</td>
+                            <td>{l.product}</td>
+                            <td className="font-mono text-xs">{l.sku || "—"}</td>
+                            <td>{l.qty.toLocaleString()}</td>
+                            <td>{l.unit}</td>
+                            <td>{l.expiry}</td>
+                            <td>{l.branch || "—"}</td>
+                            <td className="text-xs text-slate-500">{l.batchId || "—"}</td>
+                            <td>
+                              <button className="text-xs text-emerald-700 font-semibold"
+                                onClick={() => setReceiveForm({ lotId: l.id, qty: String(l.qty), branch: l.branch || db.session?.branch || "" })}>
+                                Post to Stock
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+            </div>
           </div>
         )}
       </div>
@@ -830,6 +1002,78 @@ export default function InventoryPage() {
               <div className="flex gap-2 justify-end pt-1">
                 <button className="btn-secondary" onClick={() => setReceiveForm(null)}>Cancel</button>
                 <button className="btn-primary" onClick={receiveGoodsLot}>Post to Stock</button>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* Raw Material Receipt Modal */}
+      <Modal open={!!rmReceiptForm} onClose={() => setRmReceiptForm(null)} title="Approve Raw Material Receipt">
+        {rmReceiptForm && (() => {
+          const lot = lots.find(l => l.id === rmReceiptForm.lotId);
+          if (!lot) return null;
+          const matName = lot.product.replace(/\s*\(Raw\)\s*$/i, "").trim();
+          return (
+            <div className="space-y-4">
+              <div className="p-3 bg-slate-50 rounded-lg text-sm space-y-1">
+                <p className="font-semibold text-slate-800">{matName}</p>
+                <p className="text-slate-500">Lot: <span className="font-mono">{lot.id}</span> · Source: {lot.source}</p>
+                <p className="text-slate-500">QC released qty: <span className="font-semibold">{lot.qty.toLocaleString()} {lot.unit}</span> · Expiry: {lot.expiry}</p>
+              </div>
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
+                Approving this receipt will add the quantity to the Raw Materials ledger and create a movement record. This action is audited.
+              </div>
+              <div>
+                <label className="label">Destination / Storage Location</label>
+                <select className="input" value={rmReceiptForm.branch} onChange={e => setRmReceiptForm({ ...rmReceiptForm, branch: e.target.value })}>
+                  {["Lira Plant", "Lira HQ", "Kampala", "Gulu", "Arua", "Mbale", "Soroti"].map(b => <option key={b}>{b}</option>)}
+                  {allBranches.filter(b => !["Lira Plant","Lira HQ","Kampala","Gulu","Arua","Mbale","Soroti"].includes(b)).map(b => <option key={b}>{b}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="label">Quantity to receive (max {lot.qty.toLocaleString()} {lot.unit})</label>
+                <input className="input" type="number" min="1" max={lot.qty} value={rmReceiptForm.qty}
+                  onChange={e => setRmReceiptForm({ ...rmReceiptForm, qty: e.target.value })} />
+                {Number(rmReceiptForm.qty) < lot.qty && (
+                  <p className="text-xs text-amber-600 mt-1">Partial receipt — remaining {(lot.qty - Number(rmReceiptForm.qty)).toLocaleString()} {lot.unit} will stay in the lot queue.</p>
+                )}
+              </div>
+              <div className="flex gap-2 justify-end pt-1">
+                <button className="btn-secondary" onClick={() => setRmReceiptForm(null)}>Cancel</button>
+                <button className="btn-primary" onClick={() => postRawMaterialFromLot(rmReceiptForm.lotId, Number(rmReceiptForm.qty), rmReceiptForm.branch)}>Approve Receipt</button>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* Physical Receipt Confirmation Modal */}
+      <Modal open={!!physicalReceiptForm} onClose={() => setPhysicalReceiptForm(null)} title="Confirm Physical Receipt">
+        {physicalReceiptForm && (() => {
+          const del = (db.deliveries ?? []).find(x => x.id === physicalReceiptForm.deliveryId);
+          if (!del) return null;
+          return (
+            <div className="space-y-4">
+              <div className="p-3 bg-slate-50 rounded-lg text-sm space-y-1">
+                <p className="font-semibold text-slate-800">{del.netKg.toLocaleString()} kg {del.crop} · Grade {del.grade}</p>
+                <p className="text-slate-500">Farmer: {del.farmer} · Delivery: <span className="font-mono">{del.id}</span></p>
+                {del.storageLocation && <p className="text-slate-500">Storage: <span className="font-semibold">{del.storageLocation}</span></p>}
+                {del.vehiclePlate && <p className="text-slate-500">Vehicle: {del.vehiclePlate}</p>}
+                {del.tempOnArrival != null && <p className="text-slate-500">Temp on arrival: {del.tempOnArrival}°C</p>}
+              </div>
+              <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
+                Confirming physical receipt stamps the arrival time and notifies QA to begin inspection. The lot will remain in QA queue until released.
+              </div>
+              <div>
+                <label className="label">Notes (optional)</label>
+                <input className="input" value={physicalReceiptForm.notes}
+                  onChange={e => setPhysicalReceiptForm({ ...physicalReceiptForm, notes: e.target.value })}
+                  placeholder="Condition on arrival, discrepancies, etc." />
+              </div>
+              <div className="flex gap-2 justify-end pt-1">
+                <button className="btn-secondary" onClick={() => setPhysicalReceiptForm(null)}>Cancel</button>
+                <button className="btn-primary" onClick={confirmPhysicalReceipt}>Confirm Receipt</button>
               </div>
             </div>
           );

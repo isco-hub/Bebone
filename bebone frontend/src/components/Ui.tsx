@@ -2,6 +2,7 @@ import React from 'react';
 
 export function StatusBadge({ status }: { status: string }) {
   const map: Record<string, string> = {
+    'Synced':'bg-green-100 text-green-800','Pending Sync':'bg-amber-100 text-amber-800','Conflict':'bg-orange-100 text-orange-800',
     'Accepted':'bg-green-100 text-green-800','Paid':'bg-emerald-100 text-emerald-800','Released':'bg-green-100 text-green-800','Completed':'bg-green-100 text-green-800','Delivered':'bg-green-100 text-green-800','Done':'bg-green-100 text-green-800','OK':'bg-green-100 text-green-800','Running':'bg-blue-100 text-blue-800','In Progress':'bg-blue-100 text-blue-800','Dispatched':'bg-blue-100 text-blue-800','Approved':'bg-indigo-100 text-indigo-800','Scheduled':'bg-indigo-100 text-indigo-800',
     'Pending':'bg-amber-100 text-amber-800','Pending QC':'bg-amber-100 text-amber-800','Planned':'bg-slate-100 text-slate-700','Open':'bg-amber-100 text-amber-800','Low':'bg-amber-100 text-amber-800','Near Expiry':'bg-orange-100 text-orange-800',
     'Held':'bg-red-100 text-red-800','Rejected':'bg-red-100 text-red-800','Overdue':'bg-red-100 text-red-800','High':'bg-red-100 text-red-800','Breakdown':'bg-red-100 text-red-800','Out':'bg-red-100 text-red-800',

@@ -33,7 +33,7 @@ function Pager({ page, total, size, onPage }: { page: number; total: number; siz
 export default function ReportsPage() {
   const { db, update, refresh } = useDB();
   const role = db.session?.role || "";
-  const canFinance = can(role, "approve") || can(role, "admin");
+  const canFinance = can(role, "export") || can(role, "admin"); // Finance + GM get full export + restricted reports
   const today = todayISO();
 
   const [period, setPeriod] = useState<ReportPeriod>("today");

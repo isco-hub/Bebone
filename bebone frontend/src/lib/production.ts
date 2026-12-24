@@ -122,16 +122,34 @@ export function computeLineOEE(batches: Batch[], downtime: DowntimeEvent[], date
 
 export type TrendPoint = { date: string; actual: number; planned: number; rejects: number; quality: number; oee: number; downtimeMin: number };
 export function computeTrend(batches: Batch[], downtime: DowntimeEvent[], fromDate: string, toDate: string, shiftMinutes = 480, lineNames?: string[]): TrendPoint[] {
+  // Pre-group by date to avoid O(days × batches) repeated filtering inside the loop
+  const batchesByDate = new Map<string, Batch[]>();
+  for (const b of batches) {
+    const key = b.date;
+    if (!batchesByDate.has(key)) batchesByDate.set(key, []);
+    batchesByDate.get(key)!.push(b);
+    if (b.endDate && b.endDate !== key) {
+      if (!batchesByDate.has(b.endDate)) batchesByDate.set(b.endDate, []);
+      batchesByDate.get(b.endDate)!.push(b);
+    }
+  }
+  const downtimeByDate = new Map<string, DowntimeEvent[]>();
+  for (const e of downtime) {
+    if (!downtimeByDate.has(e.date)) downtimeByDate.set(e.date, []);
+    downtimeByDate.get(e.date)!.push(e);
+  }
+
   const days: TrendPoint[] = [];
   const d = new Date(`${fromDate}T00:00:00`);
   const end = new Date(`${toDate}T00:00:00`);
   while (d <= end) {
     const date = localDateISO(d);
-    const db = batches.filter(b => b.date === date || b.endDate === date);
+    const db = batchesByDate.get(date) ?? [];
     const actual = db.reduce((s, b) => s + b.actual, 0);
     const planned = db.reduce((s, b) => s + b.planned, 0);
     const rejects = db.reduce((s, b) => s + (b.rejects || 0), 0);
-    const downtimeMin = downtime.filter(e => e.date === date).reduce((s, e) => s + eventMinutes(e), 0);
+    const dayDowntime = downtimeByDate.get(date) ?? [];
+    const downtimeMin = dayDowntime.reduce((s, e) => s + eventMinutes(e), 0);
     const quality = actual > 0 ? Math.round(((actual - rejects) / actual) * 100) : 0;
     const lines = computeLineOEE(batches, downtime, date, shiftMinutes, "All", lineNames);
     const oee = Math.round(plantOEE(lines) * 100);

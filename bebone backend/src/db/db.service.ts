@@ -2,8 +2,12 @@ import { Injectable, OnModuleInit } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import { emptyDB, type DB, type UserRecord } from '../schema';
+import { emptyDB, DEFAULT_SETTINGS, type DB, type UserRecord } from '../schema';
 import { AppStateEntity, UserEntity, SessionEntity } from './entities';
+
+// Cached defaults — avoids allocating large arrays on every getState() call
+const EMPTY_DB_DEFAULTS = emptyDB();
+const EMPTY_SETTINGS = { ...DEFAULT_SETTINGS };
 
 function hashPassword(password: string) {
   const salt = randomBytes(16).toString('hex');
@@ -42,7 +46,7 @@ export class DbService implements OnModuleInit {
   async getState(): Promise<{ data: DB; version: number }> {
     const row = await this.stateRepo.findOneOrFail({ where: { id: 1 } });
     const parsed = JSON.parse(row.data) as DB;
-    return { data: { ...emptyDB(), ...parsed, settings: { ...emptyDB().settings, ...(parsed.settings || {}) } }, version: row.version };
+    return { data: { ...EMPTY_DB_DEFAULTS, ...parsed, settings: { ...EMPTY_SETTINGS, ...(parsed.settings || {}) } }, version: row.version };
   }
 
   async saveState(data: DB, version: number): Promise<{ version: number; conflict: boolean }> {
@@ -100,7 +104,8 @@ export class DbService implements OnModuleInit {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 15 * 60 * 1000); // 15 min access token
     const refreshExpiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000); // 7 day refresh
-    // clean expired sessions for this user
+    // Invalidate any existing sessions for this user before issuing a new one.
+    // The user_id column is indexed so this is a fast lookup.
     await this.sessionRepo.delete({ user_id: userId });
     const session = this.sessionRepo.create({
       token, user_id: userId, created_at: now, expires_at: expiresAt,

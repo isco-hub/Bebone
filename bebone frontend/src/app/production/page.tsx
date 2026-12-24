@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import AppShell from "@/components/AppShell";
 import { StatusBadge, ProgressBar, Modal } from "@/components/Ui";
 import { useDB, addAudit, notify, newId } from "@/lib/store";
@@ -47,9 +47,10 @@ export default function ProductionPage() {
   const r = role.toLowerCase();
   const isProductionManager = r.includes("production");
   const isGM = r.includes("gm") || r.includes("executive");
-  const canOperate = isProductionManager;
-  const canApprovePlan = isProductionManager || isGM;
-  const canOverrideHold = isProductionManager || isGM;
+  const canOperate = isProductionManager;           // GM cannot operate — view only
+  const canApprovePlan = isProductionManager;        // only PM edits targets/lines
+  const canOverrideHold = isProductionManager || isGM; // GM can override a hold (escalation)
+  const canExport = isProductionManager || isGM;    // GM can export trend/yield data
   const viewOnly = !isProductionManager && !isGM;
   const target = db.settings?.dailyTarget || 18000;
   const stretch = db.settings?.stretchTarget || 40000;
@@ -65,13 +66,13 @@ export default function ProductionPage() {
     "Beb Kombucha 330ml", "Beb Box Wine 5L",
   ];
 
-  const emptyBatchForm = (): BatchForm => ({
+  const emptyBatchForm = useCallback((): BatchForm => ({
     product: productList[0] ?? "Beb Mixed Fruit 500ml",
     line: activeLineNames[0] ?? "PET Line 1",
     planned: "5000", shift: currentShift(),
     plannedMinutes: String(db.settings?.shiftMinutes || 480),
     supervisor: "", inputLotIds: [], endDate: "",
-  });
+  }), [productList, activeLineNames, db.settings?.shiftMinutes]);
 
   const [tab, setTab] = useState<Tab>("overview");
   const [batchOpen, setBatchOpen] = useState(false);
@@ -111,6 +112,15 @@ export default function ProductionPage() {
   const [trendTo, setTrendTo] = useState(today);
   const [batchPage, setBatchPage] = useState(1);
   const [dtPage, setDtPage] = useState(1);
+
+  // Sync targetForm when remote settings change (e.g. after a background sync)
+  useEffect(() => {
+    setTargetForm({
+      dailyTarget: String(db.settings?.dailyTarget || 18000),
+      stretchTarget: String(db.settings?.stretchTarget || 40000),
+      shiftMinutes: String(db.settings?.shiftMinutes || 480),
+    });
+  }, [db.settings?.dailyTarget, db.settings?.stretchTarget, db.settings?.shiftMinutes]);
 
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -168,8 +178,10 @@ export default function ProductionPage() {
 
   const releasedLots = useMemo(() => lots.filter(l => l.type === "Input" && l.qc === "Released" && l.qty > 0), [lots]);
 
+  const runningBatchesToday = useMemo(() => batches.filter(b => b.date === today && b.status === "Running"), [batches, today]);
+
   // ── line conflict check ───────────────────────────────────────────────────
-  function hasLineConflict(line: string, shift: string, excludeId?: string): boolean {
+  const hasLineConflict = useCallback((line: string, shift: string, excludeId?: string): boolean => {
     return batches.some(b =>
       b.id !== excludeId &&
       b.line === line &&
@@ -177,9 +189,8 @@ export default function ProductionPage() {
       b.date === today &&
       b.status !== "Completed"
     );
-  }
+  }, [batches, today]);
 
-  // ── handlers ──────────────────────────────────────────────────────────────
   // ── handlers ──────────────────────────────────────────────────────────────
   function createBatch() {
     const planned = parseInt(form.planned) || 0;
@@ -200,7 +211,7 @@ export default function ProductionPage() {
         inputLotIds: form.inputLotIds, notes: "",
       });
       addAudit(d, "Create", "Batch", `${id} – ${form.product} on ${form.line}`);
-      notify(d, "downtime", `Batch ${id} planned on ${form.line}`, "low");
+      notify(d, "downtime", `Batch ${id} planned on ${form.line}`, "low", "production");
     });
     setBatchOpen(false);
     setForm(emptyBatchForm());
@@ -221,7 +232,7 @@ export default function ProductionPage() {
       if (!b || b.status !== "Running") return;
       b.status = "Held";
       addAudit(d, "Hold", "Batch", `${id} placed on hold`);
-      notify(d, "qa", `Batch ${id} on hold`, "high");
+      notify(d, "qa", `Batch ${id} on hold`, "high", "production");
     });
   }
 
@@ -256,7 +267,7 @@ export default function ProductionPage() {
       if (!d.lots.find(l => l.id === lot.id)) d.lots.push(lot);
       b.lotId = lot.id;
       addAudit(d, "Complete", "Batch", `${batchId} – actual ${actualN}, rejects ${rejectsN}`);
-      notify(d, "downtime", `Batch ${batchId} completed. Lot ${lot.id} pending QA.`, "low");
+      notify(d, "downtime", `Batch ${batchId} completed. Lot ${lot.id} pending QA.`, "low", "production");
     });
     setOutputOpen(false);
     setOutputForm({ batchId: "", actual: "", rejects: "" });
@@ -306,7 +317,7 @@ export default function ProductionPage() {
         evt.workOrderId = woId;
       }
       addAudit(d, "Log", "Downtime", `${id} – ${downtimeForm.category} on ${downtimeForm.line}`);
-      notify(d, "downtime", `Downtime: ${downtimeForm.category} on ${downtimeForm.line}`, downtimeForm.impact === "High" ? "high" : "medium");
+      notify(d, "downtime", `Downtime: ${downtimeForm.category} on ${downtimeForm.line}`, downtimeForm.impact === "High" ? "high" : "medium", "production");
     });
     setDowntimeOpen(false);
     setDowntimeForm({ batchId: "", line: activeLineNames[0] ?? "PET Line 1", category: "Breakdown" as DowntimeEvent["category"], reason: "", duration: "15", impact: "Medium" as DowntimeEvent["impact"], active: false, shift: currentShift() });
@@ -372,6 +383,21 @@ export default function ProductionPage() {
     });
   }
 
+  const trendKPIs = useMemo(() => {
+    const totalActual = trendData.reduce((s, d) => s + d.actual, 0);
+    const totalPlanned = trendData.reduce((s, d) => s + d.planned, 0);
+    const totalRejects = trendData.reduce((s, d) => s + d.rejects, 0);
+    const avgOEE = trendData.length ? Math.round(trendData.reduce((s, d) => s + d.oee, 0) / trendData.length) : 0;
+    const avgQuality = totalActual > 0 ? Math.round(((totalActual - totalRejects) / totalActual) * 100) : 0;
+    const totalDt = trendData.reduce((s, d) => s + d.downtimeMin, 0);
+    return [
+      { label: "Total Output", value: totalActual.toLocaleString(), sub: `of ${totalPlanned.toLocaleString()} planned` },
+      { label: "Avg OEE", value: `${avgOEE}%`, sub: `over ${trendData.length} days` },
+      { label: "Avg Quality", value: `${avgQuality}%`, sub: `${totalRejects.toLocaleString()} total rejects` },
+      { label: "Total Downtime", value: fmtDuration(totalDt), sub: `across ${trendData.filter(d => d.downtimeMin > 0).length} days` },
+    ];
+  }, [trendData]);
+
   const maxDtMin = Math.max(1, ...downtimePareto.map(([, v]) => v.min));
 
   // ── render ────────────────────────────────────────────────────────────────
@@ -388,7 +414,7 @@ export default function ProductionPage() {
       }
     >
       {viewOnly && <div className="mb-4 rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-sm text-slate-600">View-only access. Contact Production Manager to make changes.</div>}
-      {isGM && <div className="mb-4 rounded-xl bg-blue-50 border border-blue-200 px-4 py-3 text-sm text-blue-700">GM view — full read access + override hold.</div>}
+      {isGM && <div className="mb-4 rounded-xl bg-blue-50 border border-blue-200 px-4 py-3 text-sm text-blue-700">GM view — read access across all lines + override hold. Operational changes require Production Manager.</div>}
 
       {/* Tab bar */}
       <div className="flex gap-1 mb-5 border-b border-slate-200 overflow-x-auto">
@@ -500,7 +526,7 @@ export default function ProductionPage() {
                   <tr><th>ID</th><th>Product</th><th>Line</th><th>Shift</th><th>Planned</th><th>Actual</th><th>Quality</th><th>Status</th><th>Actions</th></tr>
                 </thead>
                 <tbody>
-                  {batches.filter(b => b.date === today && b.status === "Running").map(b => (
+                  {runningBatchesToday.map(b => (
                     <tr key={b.id}>
                       <td className="font-mono text-xs">{b.id}</td>
                       <td>{b.product}</td>
@@ -521,7 +547,7 @@ export default function ProductionPage() {
                       </td>
                     </tr>
                   ))}
-                  {!batches.filter(b => b.date === today && b.status === "Running").length && (
+                  {!runningBatchesToday.length && (
                     <tr><td colSpan={9} className="text-center text-slate-500 py-6">No running batches.</td></tr>
                   )}
                 </tbody>
@@ -688,26 +714,13 @@ export default function ProductionPage() {
 
           {/* Summary KPIs */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            {(() => {
-              const totalActual = trendData.reduce((s, d) => s + d.actual, 0);
-              const totalPlanned = trendData.reduce((s, d) => s + d.planned, 0);
-              const totalRejects = trendData.reduce((s, d) => s + d.rejects, 0);
-              const avgOEE = trendData.length ? Math.round(trendData.reduce((s, d) => s + d.oee, 0) / trendData.length) : 0;
-              const avgQuality = totalActual > 0 ? Math.round(((totalActual - totalRejects) / totalActual) * 100) : 0;
-              const totalDt = trendData.reduce((s, d) => s + d.downtimeMin, 0);
-              return [
-                { label: "Total Output", value: totalActual.toLocaleString(), sub: `of ${totalPlanned.toLocaleString()} planned` },
-                { label: "Avg OEE", value: `${avgOEE}%`, sub: `over ${trendData.length} days` },
-                { label: "Avg Quality", value: `${avgQuality}%`, sub: `${totalRejects.toLocaleString()} total rejects` },
-                { label: "Total Downtime", value: fmtDuration(totalDt), sub: `across ${trendData.filter(d => d.downtimeMin > 0).length} days` },
-              ].map(k => (
-                <div key={k.label} className="card p-4">
-                  <p className="text-xs text-slate-500 font-medium">{k.label}</p>
-                  <p className="text-2xl font-bold text-slate-800 mt-1">{k.value}</p>
-                  <p className="text-xs text-slate-500 mt-1">{k.sub}</p>
-                </div>
-              ));
-            })()}
+            {trendKPIs.map(k => (
+              <div key={k.label} className="card p-4">
+                <p className="text-xs text-slate-500 font-medium">{k.label}</p>
+                <p className="text-2xl font-bold text-slate-800 mt-1">{k.value}</p>
+                <p className="text-xs text-slate-500 mt-1">{k.sub}</p>
+              </div>
+            ))}
           </div>
 
           {/* Trend table */}
@@ -747,7 +760,7 @@ export default function ProductionPage() {
       )}
 
       {/* ── SETTINGS ── */}
-      {tab === "settings" && canApprovePlan && (
+      {tab === "settings" && isProductionManager && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Targets */}
           <div className="card p-5 space-y-4">
@@ -789,8 +802,8 @@ export default function ProductionPage() {
           </div>
         </div>
       )}
-      {tab === "settings" && !canApprovePlan && (
-        <div className="card p-6 text-center text-slate-500">Settings are restricted to Production Manager and GM.</div>
+      {tab === "settings" && !isProductionManager && (
+        <div className="card p-6 text-center text-slate-500">Settings are restricted to Production Manager.</div>
       )}
 
       {/* ── MODALS ── */}

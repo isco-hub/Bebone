@@ -27,7 +27,10 @@ export default function QAPage() {
   const { db, update, refresh } = useDB();
   const role = db.session?.role || "";
   const user = db.session?.name || "System";
-  const canQa = can(role, "qa") || can(role, "approve");
+  const canQa = can(role, "qa") || can(role, "approve"); // QA Officer + Production; GM via approve for override
+  const isGM = role.toLowerCase().includes("gm") || role.toLowerCase().includes("executive");
+  const canOverride = can(role, "override"); // GM only — override hold without QA role
+  const canExport = can(role, "export");
 
   // safe aliases
   const lots = db.lots ?? [];
@@ -178,12 +181,17 @@ export default function QAPage() {
       const l = d.lots.find(x => x.id === releaseModal.lotId);
       if (!l) return;
       if (l.type === "Finished") postLotToStock(d.stock, l);
+      // Input lots: mark stockPosted=false so Inventory Manager sees them in the receipt queue
+      if (l.type === "Input") l.stockPosted = false;
       l.qc = "Released";
-      // resolve any open hold record
       const hold = (d.qcHoldRecords ?? []).find(r => r.lotId === l.id && !r.resolvedAt);
       if (hold) { hold.resolvedAt = new Date().toLocaleString(); hold.resolvedBy = user; }
       addAudit(d, "RELEASE", `Lot ${l.id}`, `Released by ${user} (maker-checker)${days <= 30 ? ` — expiry in ${days}d` : ""}`);
-      notify(d, "qa", `Lot ${l.id} (${l.product}) released${l.type === "Finished" ? " and posted to stock" : ""}.`, "low");
+      notify(d, "stock",
+        l.type === "Input"
+          ? `Input lot ${l.id} (${l.product}) released by QA — pending Inventory receipt approval.`
+          : `Lot ${l.id} (${l.product}) released and posted to stock.`,
+        "low");
       queueSync(d, "QCRelease", `Lot ${l.id} released`, { lotId: l.id });
     });
     setReleaseModal(null);
@@ -252,6 +260,12 @@ export default function QAPage() {
 
   return (
     <AppShell title="QA & Traceability">
+
+      {isGM && (
+        <div className="mb-4 rounded-xl bg-blue-50 border border-blue-200 px-4 py-3 text-sm text-blue-700">
+          GM view — read access + override hold escalation. QA decisions require QA Officer or Production Manager.
+        </div>
+      )}
 
       {/* KPI strip */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-5">

@@ -1,5 +1,5 @@
 "use client";
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import AppShell from "@/components/AppShell";
 import { StatusBadge, Modal } from "@/components/Ui";
 import { useDB, addAudit, notify, queueSync, can, fmtUGX, newId } from "@/lib/store";
@@ -31,15 +31,23 @@ export default function IntakePage() {
   const [payoutPage, setPayoutPage] = useState(1);
   const [syncStatus, setSyncStatus] = useState<"idle" | "syncing" | "ok" | "error">("idle");
 
+  // live 30s tick — keeps KPIs and "arrived today" counts current
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick(x => x + 1), 30_000);
+    return () => clearInterval(t);
+  }, []);
+
   const now = () => new Date().toLocaleTimeString("en-UG", { hour: "2-digit", minute: "2-digit" });
   const todayFull = () => new Date().toLocaleString("en-UG", { dateStyle: "medium", timeStyle: "short" });
 
   const [form, setForm] = useState({
     farmer: "", crop: "Pineapple", netKg: "", grade: "A",
     price: "500", phone: "", grossKg: "", deductions: "0", notes: "",
+    vehiclePlate: "", storageLocation: "", tempOnArrival: "",
   });
 
-  const emptyFarmer = { name: "", phone: "", district: "", village: "", crop: "Pineapple", contract: "", nationalId: "", gps: "", provider: "MTN MoMo" as "MTN MoMo" | "Airtel Money", status: "Active" as "Active" | "Inactive" };
+  const emptyFarmer = { name: "", phone: "", district: "", village: "", crop: "Pineapple", contract: "", provider: "MTN MoMo" as "MTN MoMo" | "Airtel Money", status: "Active" as "Active" | "Inactive" };
   const [farmerForm, setFarmerForm] = useState(emptyFarmer);
 
   const netCalc = Math.max(0, Number(form.grossKg || 0) - Number(form.deductions || 0));
@@ -65,23 +73,39 @@ export default function IntakePage() {
     if (!form.farmer) { alert("Select a registered farmer first."); return; }
     const net = form.netKg ? Number(form.netKg) : netCalc;
     if (net <= 0) { alert("Enter a valid net weight."); return; }
+    if (!form.storageLocation) { alert("Select a storage location."); return; }
     const amount = net * Number(form.price || 0);
     const date = todayISO();
     const expiry = addDaysISO(date, 3);
-    const id = newId("D", db.deliveries.map(x => x.id));
-    const lotBase = `IL-${id.split("-").slice(1).join("-")}`;
-    const lot = db.lots.some(l => l.id === lotBase) ? newId(lotBase, db.lots.map(l => l.id)) : lotBase;
     const capturedAt = todayFull();
+    const snapshot = { ...form };
     update(d => {
-      d.deliveries.unshift({ id, farmer: form.farmer, crop: form.crop, netKg: net, grade: form.grade, amount, status: "Pending QC", date, lot });
-      d.lots.unshift({ id: lot, product: `${form.crop} (Raw)`, type: "Input", qty: net, unit: "kg", expiry, qc: "Pending", source: `${id} (${form.farmer})` });
-      addAudit(d, "CREATE", `Delivery ${id}`, `${net}kg ${form.crop} Grade ${form.grade} ${fmtUGX(amount)} captured at ${capturedAt} by ${d.session?.name}`);
-      queueSync(d, "Delivery", `${id} ${form.farmer} ${net}kg ${form.crop}`, { id, lot });
-      notify(d, "sync", `Intake ${id}: ${form.farmer} · ${net}kg ${form.crop} · Pending QC`, "low");
+      const id = newId("D", d.deliveries.map(x => x.id));
+      const lotBase = `IL-${id.split("-").slice(1).join("-")}`;
+      const lotId = d.lots.some(l => l.id === lotBase) ? newId(lotBase, d.lots.map(l => l.id)) : lotBase;
+      d.deliveries.unshift({
+        id, farmer: snapshot.farmer, crop: snapshot.crop, netKg: net,
+        grade: snapshot.grade, amount, status: "Pending QC", date, lot: lotId,
+        vehiclePlate: snapshot.vehiclePlate.trim() || undefined,
+        storageLocation: snapshot.storageLocation,
+        tempOnArrival: snapshot.tempOnArrival ? Number(snapshot.tempOnArrival) : undefined,
+      });
+      d.lots.unshift({
+        id: lotId, product: `${snapshot.crop} (Raw)`, type: "Input",
+        qty: net, unit: "kg", expiry, qc: "Pending",
+        source: `${id} (${snapshot.farmer})`,
+        branch: snapshot.storageLocation,
+      });
+      addAudit(d, "CREATE", `Delivery ${id}`,
+        `${net}kg ${snapshot.crop} Grade ${snapshot.grade} ${fmtUGX(amount)} · Storage: ${snapshot.storageLocation}${snapshot.vehiclePlate ? ` · Vehicle: ${snapshot.vehiclePlate}` : ""}${snapshot.tempOnArrival ? ` · Temp: ${snapshot.tempOnArrival}°C` : ""} · captured at ${capturedAt} by ${d.session?.name}`);
+      queueSync(d, "Delivery", `${id} ${snapshot.farmer} ${net}kg ${snapshot.crop}`, { id, lot: lotId });
+      notify(d, "stock",
+        `Intake ${id}: ${snapshot.farmer} · ${net}kg ${snapshot.crop} · ${snapshot.storageLocation} · Pending Inventory receipt & QC`,
+        "low");
     });
     triggerSync();
     setOpen(false);
-    setForm({ farmer: "", crop: "Pineapple", netKg: "", grade: "A", price: "500", phone: "", grossKg: "", deductions: "0", notes: "" });
+    setForm({ farmer: "", crop: "Pineapple", netKg: "", grade: "A", price: "500", phone: "", grossKg: "", deductions: "0", notes: "", vehiclePlate: "", storageLocation: "", tempOnArrival: "" });
   };
 
   // ── QC — now requires QA or Field Officer role (independent check) ────────
@@ -156,9 +180,26 @@ export default function IntakePage() {
   // ── add / edit farmer ────────────────────────────────────────────────────
   const openAddFarmer = () => { setFarmerForm(emptyFarmer); setEditFarmer(null); setShowFarmer(true); };
   const openEditFarmer = (f: Farmer) => {
-    setFarmerForm({ name: f.name, phone: f.phone, district: f.district, village: f.village, crop: f.crop, contract: f.contract, nationalId: (f as any).nationalId || "", gps: (f as any).gps || "", provider: (f as any).provider || "MTN MoMo", status: f.status });
+    setFarmerForm({ name: f.name, phone: f.phone, district: f.district, village: f.village, crop: f.crop, contract: f.contract, provider: (f as any).provider || "MTN MoMo", status: f.status });
     setEditFarmer(f);
     setShowFarmer(true);
+  };
+
+  const deleteFarmer = (f: Farmer) => {
+    const hasDeliveries = db.deliveries.some(d => d.farmer === f.name);
+    if (hasDeliveries) {
+      alert(`Cannot delete ${f.name} — they have existing delivery records. Set status to Inactive instead.`);
+      return;
+    }
+    if (!confirm(`Delete farmer "${f.name}" (${f.id})? This cannot be undone.`)) return;
+    update(d => {
+      d.farmers = d.farmers.filter(x => x.id !== f.id);
+      addAudit(d, "DELETE", `Farmer ${f.id}`, `${f.name} deleted by ${d.session?.name}`);
+      notify(d, "sync", `Farmer ${f.name} (${f.id}) removed from Farmer Supply.`, "medium");
+    });
+    triggerSync();
+    setShowFarmer(false);
+    setEditFarmer(null);
   };
 
   const saveFarmer = (e: React.FormEvent) => {
@@ -172,17 +213,20 @@ export default function IntakePage() {
         notify(d, "sync", `Farmer ${farmerForm.name} profile updated.`, "low");
       });
     } else {
-      const id = newId("F", db.farmers.map(f => f.id));
-      const contract = farmerForm.contract || newId("FS-2026", db.farmers.map(f => f.contract));
+      const snapshot = { ...farmerForm };
       update(d => {
-        d.farmers.unshift({ id, ...farmerForm, contract });
-        addAudit(d, "CREATE", `Farmer ${farmerForm.name}`, `Registered by ${d.session?.name} · NID: ${farmerForm.nationalId || "N/A"} · GPS: ${farmerForm.gps || "N/A"} · Provider: ${farmerForm.provider}`);
-        notify(d, "sync", `Farmer ${farmerForm.name} registered under Farmer Supply.`, "low");
+        const id = newId("F", d.farmers.map(f => f.id));
+        const contract = snapshot.contract || newId("FS-2026", d.farmers.map(f => f.contract));
+        d.farmers.unshift({ id, ...snapshot, contract });
+        addAudit(d, "CREATE", `Farmer ${snapshot.name}`, `Registered by ${d.session?.name} · Provider: ${snapshot.provider}`);
+        notify(d, "sync", `Farmer ${snapshot.name} registered under Farmer Supply.`, "low");
       });
     }
     triggerSync();
     setShowFarmer(false);
     setEditFarmer(null);
+    setTab("farmers");
+    setFarmerPage(1);
   };
 
   // ── computed / pagination ────────────────────────────────────────────────
@@ -190,6 +234,7 @@ export default function IntakePage() {
   const totalAmt = db.deliveries.reduce((s, r) => s + r.amount, 0);
   const todayDeliveries = db.deliveries.filter(d => d.date === todayISO());
   const pendingQC = db.deliveries.filter(r => r.status === "Pending QC").length;
+  const pendingReceipt = db.deliveries.filter(r => !r.physicalReceiptAt).length;
 
   const filteredDeliveries = useMemo(() => db.deliveries.filter(d =>
     !search || d.farmer.toLowerCase().includes(search.toLowerCase()) ||
@@ -261,11 +306,12 @@ export default function IntakePage() {
       )}
 
       {/* KPI strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
         {[
           ["Today's Deliveries", todayDeliveries.length.toString(), "text-slate-800"],
           ["Total Net (kg)", totalKg.toLocaleString(), "text-slate-800"],
           ["Total Value", fmtUGX(totalAmt), "text-amber-700"],
+          ["Pending Receipt", pendingReceipt.toString(), pendingReceipt > 0 ? "text-amber-700" : "text-green-700"],
           ["Pending QC", pendingQC.toString(), pendingQC > 0 ? "text-red-700" : "text-green-700"],
         ].map(([l, v, c]) => (
           <div key={l} className="card p-4">
@@ -297,16 +343,19 @@ export default function IntakePage() {
           <>
             <div className="table-wrap">
               <table className="data">
-                <thead><tr><th>Delivery</th><th>Date</th><th>Farmer</th><th>Crop</th><th>Net (kg)</th><th>Grade</th><th>Lot</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Delivery</th><th>Date / Time</th><th>Farmer</th><th>Crop</th><th>Net (kg)</th><th>Grade</th><th>Storage</th><th>Vehicle</th><th>Temp °C</th><th>Lot</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
                 <tbody>
                   {pagedDeliveries.map(r => (
                     <tr key={r.id}>
                       <td className="font-medium text-slate-800">{r.id}</td>
-                      <td>{r.date}</td>
+                      <td className="text-xs">{r.date}</td>
                       <td>{r.farmer}</td>
                       <td>{r.crop}</td>
-                      <td>{r.netKg.toLocaleString()}</td>
+                      <td className="font-semibold">{r.netKg.toLocaleString()}</td>
                       <td>{r.grade}</td>
+                      <td className="text-xs">{(r as any).storageLocation || <span className="text-slate-400">—</span>}</td>
+                      <td className="text-xs font-mono">{(r as any).vehiclePlate || <span className="text-slate-400">—</span>}</td>
+                      <td className="text-xs">{(r as any).tempOnArrival != null ? `${(r as any).tempOnArrival}°C` : <span className="text-slate-400">—</span>}</td>
                       <td className="font-mono text-xs">{r.lot}</td>
                       <td>{fmtUGX(r.amount)}</td>
                       <td><StatusBadge status={r.status} /></td>
@@ -322,7 +371,7 @@ export default function IntakePage() {
                       </td>
                     </tr>
                   ))}
-                  {pagedDeliveries.length === 0 && <tr><td colSpan={10} className="text-center text-slate-400 py-6">No deliveries found.</td></tr>}
+                  {pagedDeliveries.length === 0 && <tr><td colSpan={13} className="text-center text-slate-400 py-6">No deliveries found.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -335,7 +384,7 @@ export default function IntakePage() {
           <>
             <div className="table-wrap">
               <table className="data">
-                <thead><tr><th>ID</th><th>Name</th><th>Phone</th><th>Provider</th><th>National ID</th><th>District</th><th>Village</th><th>Crop</th><th>Contract</th><th>GPS</th><th>Status</th><th>Actions</th></tr></thead>
+                <thead><tr><th>ID</th><th>Name</th><th>Phone</th><th>Provider</th><th>District</th><th>Village</th><th>Crop</th><th>Contract</th><th>Status</th><th>Actions</th></tr></thead>
                 <tbody>
                   {pagedFarmers.map(f => (
                     <tr key={f.id}>
@@ -343,16 +392,17 @@ export default function IntakePage() {
                       <td className="font-medium text-slate-800">{f.name}</td>
                       <td>{f.phone}</td>
                       <td><span className={`text-xs font-medium px-2 py-0.5 rounded-full ${(f as any).provider === "Airtel Money" ? "bg-red-100 text-red-700" : "bg-yellow-100 text-yellow-700"}`}>{(f as any).provider || "—"}</span></td>
-                      <td className="font-mono text-xs">{(f as any).nationalId || "—"}</td>
                       <td>{f.district}</td>
                       <td>{f.village}</td>
                       <td>{f.crop}</td>
                       <td className="font-mono text-xs">{f.contract}</td>
-                      <td className="text-xs text-slate-500">{(f as any).gps || "—"}</td>
                       <td><StatusBadge status={f.status} /></td>
                       <td>
                         {isFieldOfficer && (
-                          <button className="text-xs text-amber-700 font-semibold" onClick={() => openEditFarmer(f)}>Edit</button>
+                          <div className="flex gap-3">
+                            <button className="text-xs text-amber-700 font-semibold" onClick={() => openEditFarmer(f)}>Edit</button>
+                            <button className="text-xs text-red-600 font-semibold" onClick={() => deleteFarmer(f)}>Delete</button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -396,8 +446,9 @@ export default function IntakePage() {
                 </tbody>
               </table>
             </div>
-            <Pagination page={payoutPage} pages={payoutPages} setPage={setPayoutPage} />
             <p className="p-4 text-xs text-slate-500">Maker-checker: approval and sending requires Finance/Admin/GM role.</p>
+            <Pagination page={payoutPage} pages={payoutPages} setPage={setPayoutPage} />
+
           </>
         )}
 
@@ -472,8 +523,34 @@ export default function IntakePage() {
               <input className="input" type="number" value={form.price} onChange={e => setForm({ ...form, price: e.target.value })} />
             </div>
           </div>
-          <div><label className="label">Notes (optional)</label>
-            <input className="input" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="Quality observations, vehicle plate, etc." />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="label">Storage Location <span className="text-red-500">*</span></label>
+              <select className="input" required value={form.storageLocation} onChange={e => setForm({ ...form, storageLocation: e.target.value })}>
+                <option value="" disabled>Select location…</option>
+                {(db.storageLocations ?? []).filter(s => s.active).map(s => (
+                  <option key={s.id} value={s.name}>{s.name} ({s.type})</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="label">Temp on Arrival (°C)</label>
+              <input className="input" type="number" step="0.1" value={form.tempOnArrival}
+                onChange={e => setForm({ ...form, tempOnArrival: e.target.value })}
+                placeholder="e.g. 4.5" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="label">Vehicle Plate</label>
+              <input className="input" value={form.vehiclePlate}
+                onChange={e => setForm({ ...form, vehiclePlate: e.target.value })}
+                placeholder="e.g. UG 123A" />
+            </div>
+            <div>
+              <label className="label">Notes (optional)</label>
+              <input className="input" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="Quality observations…" />
+            </div>
           </div>
           <div className="p-3 bg-slate-50 rounded-lg text-sm text-slate-600">
             Estimated amount: <span className="font-semibold text-slate-800">{fmtUGX(estimatedAmt)}</span>
@@ -493,13 +570,11 @@ export default function IntakePage() {
             <div><label className="label">Full Name</label><input className="input" required value={farmerForm.name} onChange={e => setFarmerForm({ ...farmerForm, name: e.target.value })} /></div>
             <div><label className="label">Phone</label><input className="input" required value={farmerForm.phone} onChange={e => setFarmerForm({ ...farmerForm, phone: e.target.value })} placeholder="+256 7XX XXX XXX" /></div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div><label className="label">Mobile Money Provider</label>
-              <select className="input" value={farmerForm.provider} onChange={e => setFarmerForm({ ...farmerForm, provider: e.target.value as "MTN MoMo" | "Airtel Money" })}>
-                {PROVIDERS.map(p => <option key={p}>{p}</option>)}
-              </select>
-            </div>
-            <div><label className="label">National ID</label><input className="input" value={farmerForm.nationalId} onChange={e => setFarmerForm({ ...farmerForm, nationalId: e.target.value })} placeholder="CM9XXXXXXXXXX" /></div>
+          <div>
+            <label className="label">Mobile Money Provider</label>
+            <select className="input" value={farmerForm.provider} onChange={e => setFarmerForm({ ...farmerForm, provider: e.target.value as "MTN MoMo" | "Airtel Money" })}>
+              {PROVIDERS.map(p => <option key={p}>{p}</option>)}
+            </select>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div><label className="label">Crop</label>
@@ -520,6 +595,9 @@ export default function IntakePage() {
 
           <div className="flex gap-2 justify-end">
             <button type="button" className="btn-ghost" onClick={() => { setShowFarmer(false); setEditFarmer(null); }}>Cancel</button>
+            {editFarmer && (
+              <button type="button" className="btn-ghost text-red-600 border-red-200 hover:bg-red-50" onClick={() => deleteFarmer(editFarmer)}>Delete</button>
+            )}
             <button className="btn-primary" type="submit">{editFarmer ? "Update Farmer" : "Save Farmer"}</button>
           </div>
         </form>
@@ -536,6 +614,9 @@ export default function IntakePage() {
               <p className="font-mono font-bold text-lg">{label.lot}</p>
               <p className="text-slate-600">{label.crop} · {label.netKg} kg · Grade {label.grade}</p>
               <p className="text-slate-600">{label.farmer} · {label.date}</p>
+              {label.storageLocation && <p className="text-xs text-slate-500">Storage: {label.storageLocation}</p>}
+              {label.vehiclePlate && <p className="text-xs text-slate-500">Vehicle: {label.vehiclePlate}</p>}
+              {label.tempOnArrival != null && <p className="text-xs text-slate-500">Temp: {label.tempOnArrival}°C</p>}
               <p className="font-semibold mt-1">{fmtUGX(label.amount)}</p>
             </div>
             <div className="flex gap-2 justify-end">

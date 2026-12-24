@@ -1,9 +1,7 @@
 import { Controller, Post, Get, Req, Res, Body, HttpCode, HttpStatus, UnauthorizedException, ConflictException, BadRequestException } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { DbService } from '../db/db.service';
-
-const SESSION_COOKIE = 'bebone_session';
-const REFRESH_COOKIE = 'bebone_refresh';
+import { SESSION_COOKIE, REFRESH_COOKIE } from '../constants';
 
 function accessOpts(expires: Date) {
   return { httpOnly: true, sameSite: 'lax' as const, secure: process.env.NODE_ENV === 'production', expires, path: '/' };

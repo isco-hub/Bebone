@@ -1,4 +1,4 @@
-import { Entity, PrimaryColumn, Column, CreateDateColumn } from 'typeorm';
+import { Entity, PrimaryColumn, Column, CreateDateColumn, Index } from 'typeorm';
 
 @Entity('app_state')
 export class AppStateEntity {
@@ -47,6 +47,7 @@ export class SessionEntity {
   @PrimaryColumn()
   token: string;
 
+  @Index()
   @Column({ type: 'uuid' })
   user_id: string;
 

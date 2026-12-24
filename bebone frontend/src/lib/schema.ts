@@ -1,4 +1,4 @@
-import type { Delivery, Order, StockItem, StockTransfer, StockAdjustmentLog, Lot, Alert, WorkOrder, Batch, DowntimeEvent, SparePart, SpareMovement, PMSchedule, RawMaterial, RawMaterialMovement, QCTestResult, QCHoldRecord } from "./types";
+import type { Delivery, Order, StockItem, StockTransfer, StockAdjustmentLog, Lot, Alert, WorkOrder, Batch, DowntimeEvent, SparePart, SpareMovement, PMSchedule, RawMaterial, RawMaterialMovement, QCTestResult, QCHoldRecord, StorageLocation } from "./types";
 
 export type Session = { name: string; role: string; branch: string; email: string; mfa: boolean; signedInAt: string; };
 export type Farmer = { id: string; name: string; phone: string; district: string; village: string; crop: string; contract: string; status: "Active"|"Inactive"; nationalId?: string; gps?: string; provider?: "MTN MoMo"|"Airtel Money"; };
@@ -61,6 +61,7 @@ export type DB = {
   qcHoldRecords: QCHoldRecord[];
   rawMaterials: RawMaterial[];
   rawMaterialMovements: RawMaterialMovement[];
+  storageLocations: StorageLocation[];
   settings: { dailyTarget: number; stretchTarget: number; shiftMinutes: number };
   alerts: Alert[];
   syncQueue: SyncItem[];
@@ -90,6 +91,14 @@ export const DEFAULT_VEHICLES: VehicleRecord[] = [
   { id: "v4", label: "UG 004D - Motorcycle", active: true },
 ];
 
+export const DEFAULT_STORAGE_LOCATIONS: StorageLocation[] = [
+  { id: "sl1", name: "Cold Room A",       type: "Cold Room",        capacity: 5000,  unit: "kg", active: true },
+  { id: "sl2", name: "Cold Room B",       type: "Cold Room",        capacity: 5000,  unit: "kg", active: true },
+  { id: "sl3", name: "Dry Store 1",       type: "Dry Store",        capacity: 10000, unit: "kg", active: true },
+  { id: "sl4", name: "Open Bay 1",        type: "Open Bay",         capacity: 8000,  unit: "kg", active: true },
+  { id: "sl5", name: "Processing Area",   type: "Processing Area",  capacity: 2000,  unit: "kg", active: true },
+];
+
 export function emptyDB(): DB {
   return {
     session: null,
@@ -116,6 +125,7 @@ export function emptyDB(): DB {
     qcHoldRecords: [],
     rawMaterials: [],
     rawMaterialMovements: [],
+    storageLocations: [...DEFAULT_STORAGE_LOCATIONS],
     settings: { ...DEFAULT_SETTINGS },
     alerts: [],
     syncQueue: [],

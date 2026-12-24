@@ -3,8 +3,7 @@ import { Request } from 'express';
 import { DbService } from '../db/db.service';
 import { emptyDB, type DB } from '../schema';
 import { checkStateMutation } from '../permissions';
-
-const SESSION_COOKIE = 'bebone_session';
+import { SESSION_COOKIE } from '../constants';
 
 @Controller('api/v1/state')
 export class StateController {

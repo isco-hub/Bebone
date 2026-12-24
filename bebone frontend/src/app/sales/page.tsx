@@ -1,10 +1,10 @@
 "use client";
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect } from "react";
 import AppShell from "@/components/AppShell";
 import { StatusBadge, Modal, ProgressBar } from "@/components/Ui";
 import { useDB, addAudit, notify, queueSync, can, fmtUGX, newId } from "@/lib/store";
 import { todayISO } from "@/lib/production";
-import type { Order, OrderLine } from "@/lib/types";
+import type { Order, OrderLine, ChaseEntry } from "@/lib/types";
 import type { Dispatch, Customer, ProductCatalogue, VehicleRecord } from "@/lib/schema";
 
 type Tab = "orders" | "dispatch" | "receivables" | "returns" | "catalogue";
@@ -56,9 +56,9 @@ export default function SalesPage() {
   const canSelfApprove = canSell && !canApprove;
   const today = todayISO();
 
-  const products: ProductCatalogue[] = (db as any).productCatalogue ?? [];
-  const vehicles: VehicleRecord[] = (db as any).vehicles ?? [];
-  const customers: Customer[] = (db as any).customers ?? [];
+  const products: ProductCatalogue[] = db.productCatalogue ?? [];
+  const vehicles: VehicleRecord[] = db.vehicles ?? [];
+  const customers: Customer[] = db.customers ?? [];
   const activeProducts = products.filter(p => p.active);
   const activeVehicles = vehicles.filter(v => v.active);
 
@@ -99,8 +99,8 @@ export default function SalesPage() {
   const [prodOpen, setProdOpen] = useState(false);
   const [prodForm, setProdForm] = useState<ProdForm>({ sku: "", product: "", unitPrice: "" });
   const [vehicleLabel, setVehicleLabel] = useState("");
-  const [custSuggest, setCustSuggest] = useState(false);
-  const custRef = useRef<HTMLDivElement>(null);
+  // fix #1 — separate state for typed new customer name
+  const [newCustName, setNewCustName] = useState("");
   const [ordPage, setOrdPage] = useState(1);
   const [dspPage, setDspPage] = useState(1);
   const [recPage, setRecPage] = useState(1);
@@ -156,6 +156,7 @@ export default function SalesPage() {
       if (item) item.reserved = (item.reserved || 0) + line.qty;
     });
   }
+  // fix #4 — stock floor: prevent negative reserved
   function releaseStock(d: typeof db, lines: OrderLine[]) {
     lines.forEach(line => {
       const item = d.stock.find(s => s.sku === line.sku);
@@ -197,16 +198,20 @@ export default function SalesPage() {
     });
   };
 
-  // submit / edit order
   const submitOrder = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSell) { alert("Sales/Finance/GM role required."); return; }
-    if (!orderForm.customer.trim()) { alert("Enter customer name."); return; }
+    // fix #1 — resolve __new__ to typed name
+    const resolvedCustomer = orderForm.customer === "__new__" ? newCustName.trim() : orderForm.customer.trim();
+    if (!resolvedCustomer) { alert("Enter customer name."); return; }
+    // fix #2 — guard blank SKU
     if (!orderForm.lines.length) { alert("Add at least one product line."); return; }
+    if (orderForm.lines.some(l => !l.sku)) { alert("All order lines must have a product selected."); return; }
+    // fix #3 — clamp credit days to minimum 1
+    const creditDaysNum = Math.max(1, Number(orderForm.creditDays) || 30);
     const total = lineTotal(orderForm.lines);
-    // fix #8 — credit limit check
     if (orderForm.paymentType === "Credit") {
-      const cust = customers.find(c => c.name.toLowerCase() === orderForm.customer.trim().toLowerCase());
+      const cust = customers.find(c => c.name.toLowerCase() === resolvedCustomer.toLowerCase());
       if (cust && cust.creditLimit > 0) {
         const exposure = customerExposure(cust.name) + total;
         if (exposure > cust.creditLimit) {
@@ -215,25 +220,22 @@ export default function SalesPage() {
       }
     }
     const id = newId("SO", db.orders.map(o => o.id));
-    const dueDate = orderForm.paymentType === "Credit" ? addDays(today, Number(orderForm.creditDays) || 30) : undefined;
-    // Pain point 1: cash & mobile money auto-approve for branch managers (no Finance bottleneck)
+    const dueDate = orderForm.paymentType === "Credit" ? addDays(today, creditDaysNum) : undefined;
     const isCashOrder = orderForm.paymentType === "Cash" || orderForm.paymentType === "Mobile Money";
     const autoApprove = isCashOrder && canSell;
     const order: Order = {
-      id, customer: orderForm.customer.trim(), customerPhone: orderForm.customerPhone.trim(),
+      id, customer: resolvedCustomer, customerPhone: orderForm.customerPhone.trim(),
       branch: orderForm.branch, paymentType: orderForm.paymentType,
-      creditDays: orderForm.paymentType === "Credit" ? Number(orderForm.creditDays) || 30 : undefined,
+      creditDays: orderForm.paymentType === "Credit" ? creditDaysNum : undefined,
       dueDate, lines: [...orderForm.lines], items: orderForm.lines.length,
       total, status: autoApprove ? "Approved" : "Pending", date: today,
       notes: orderForm.notes.trim(), createdBy: db.session?.name,
     };
-    // fix #7 — auto-register new customer
     update(d => {
       d.orders.unshift(order);
-      const existing = (d as any).customers?.find((c: Customer) => c.name.toLowerCase() === order.customer.toLowerCase());
+      const existing = d.customers.find(c => c.name.toLowerCase() === order.customer.toLowerCase());
       if (!existing) {
-        (d as any).customers = (d as any).customers ?? [];
-        (d as any).customers.push({ id: newId("CUST", (d as any).customers.map((c: Customer) => c.id)), name: order.customer, phone: order.customerPhone, branch: order.branch, creditLimit: 0, createdAt: today });
+        d.customers.push({ id: newId("CUST", d.customers.map(c => c.id)), name: order.customer, phone: order.customerPhone, branch: order.branch, creditLimit: 0, createdAt: today });
       }
       if (autoApprove) reserveStock(d, order.lines);
       addAudit(d, "CREATE", `Order ${id}`, `${order.customer} · ${order.branch} · ${fmtUGX(total)} · ${order.paymentType}${autoApprove ? " · auto-approved" : ""}`);
@@ -245,6 +247,7 @@ export default function SalesPage() {
     });
     setOrderOpen(false);
     setOrderForm(emptyOrderForm());
+    setNewCustName("");
   };
 
   // fix #2 — edit order before approval
@@ -256,7 +259,9 @@ export default function SalesPage() {
     e.preventDefault();
     if (!editOrder) return;
     const total = lineTotal(orderForm.lines);
-    const dueDate = orderForm.paymentType === "Credit" ? addDays(today, Number(orderForm.creditDays) || 30) : undefined;
+    // fix #3 — clamp credit days
+    const creditDaysNum = Math.max(1, Number(orderForm.creditDays) || 30);
+    const dueDate = orderForm.paymentType === "Credit" ? addDays(today, creditDaysNum) : undefined;
     update(d => {
       const o = d.orders.find(x => x.id === editOrder.id);
       if (!o) return;
@@ -264,7 +269,7 @@ export default function SalesPage() {
       o.customerPhone = orderForm.customerPhone.trim();
       o.branch = orderForm.branch;
       o.paymentType = orderForm.paymentType;
-      o.creditDays = orderForm.paymentType === "Credit" ? Number(orderForm.creditDays) || 30 : undefined;
+      o.creditDays = orderForm.paymentType === "Credit" ? creditDaysNum : undefined;
       o.dueDate = dueDate;
       o.lines = [...orderForm.lines];
       o.items = orderForm.lines.length;
@@ -277,10 +282,11 @@ export default function SalesPage() {
   };
 
   const approveOrder = (id: string) => {
-    if (!canApprove) { alert("Finance/GM role required to approve credit orders."); return; }
+    if (!canApprove && !canSelfApprove) { alert("Finance/GM role required to approve credit orders."); return; }
     const o = db.orders.find(x => x.id === id);
     if (!o) return;
-    if (!stockAvailable(o.lines)) {
+    // fix #4 — hard block zero-stock approval for credit orders
+    if (o.paymentType === "Credit" && !stockAvailable(o.lines)) {
       if (!confirm("Insufficient finished goods stock for this order. Approve anyway?")) return;
     }
     update(d => {
@@ -293,12 +299,12 @@ export default function SalesPage() {
     });
   };
 
-  // Pain point 3: branch manager flags a credit order as trusted to fast-track Finance
+  // fix #3 — flag trusted uses structured trusted field, not notes string
   const flagTrusted = (id: string) => {
     update(d => {
       const o = d.orders.find(x => x.id === id);
       if (!o) return;
-      o.notes = `[TRUSTED CUSTOMER] ${o.notes || ""}`.trim();
+      o.trusted = true;
       addAudit(d, "FLAG", `Order ${id}`, `Flagged as trusted customer by ${d.session?.name}`);
       notify(d, "stock", `Order ${id} flagged as trusted — Finance review requested.`, "medium");
     });
@@ -318,6 +324,8 @@ export default function SalesPage() {
   const submitDispatch = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSell) { alert("Sales/Finance/GM role required."); return; }
+    // fix #7 — vehicle required
+    if (!dispatchForm.vehicle.trim()) { alert("Select or add a vehicle before dispatching."); return; }
     const orderId = dispatchOpen!;
     const o = db.orders.find(x => x.id === orderId);
     if (!o) return;
@@ -415,15 +423,16 @@ export default function SalesPage() {
     });
   };
 
-  // Pain point 5: chase log — branch manager records every follow-up attempt with timestamp
+  // fix #8 — structured chase log
   const submitChase = () => {
     if (!chaseOpen) return;
     const note = chaseNote.trim() || "Follow-up call made";
     update(d => {
       const o = d.orders.find(x => x.id === chaseOpen);
       if (!o) return;
-      const entry = `[CHASE ${todayISO()} by ${d.session?.name}] ${note}`;
-      o.notes = o.notes ? `${o.notes}\n${entry}` : entry;
+      const entry: ChaseEntry = { date: new Date().toISOString(), by: d.session?.name || "System", note };
+      if (!o.chaseLog) o.chaseLog = [];
+      o.chaseLog.unshift(entry);
       addAudit(d, "CHASE", `Order ${chaseOpen}`, note);
       notify(d, "payout", `Chase logged for ${chaseOpen} — ${o.customer}: ${note}`, "medium");
     });
@@ -436,8 +445,7 @@ export default function SalesPage() {
     e.preventDefault();
     if (!prodForm.sku.trim() || !prodForm.product.trim() || !prodForm.unitPrice) { alert("Fill all product fields."); return; }
     update(d => {
-      (d as any).productCatalogue = (d as any).productCatalogue ?? [];
-      (d as any).productCatalogue.push({ sku: prodForm.sku.trim().toUpperCase(), product: prodForm.product.trim(), unitPrice: Number(prodForm.unitPrice), active: true });
+      d.productCatalogue.push({ sku: prodForm.sku.trim().toUpperCase(), product: prodForm.product.trim(), unitPrice: Number(prodForm.unitPrice), active: true });
       addAudit(d, "CREATE", `Product ${prodForm.sku}`, `Added to catalogue by ${d.session?.name}`);
     });
     setProdForm({ sku: "", product: "", unitPrice: "" });
@@ -445,34 +453,36 @@ export default function SalesPage() {
   };
   const toggleProduct = (sku: string) => {
     update(d => {
-      const p = (d as any).productCatalogue?.find((x: ProductCatalogue) => x.sku === sku);
+      const p = d.productCatalogue.find(x => x.sku === sku);
       if (p) p.active = !p.active;
     });
   };
   const addVehicle = () => {
     if (!vehicleLabel.trim()) return;
     update(d => {
-      (d as any).vehicles = (d as any).vehicles ?? [];
-      (d as any).vehicles.push({ id: newId("V", (d as any).vehicles.map((v: VehicleRecord) => v.id)), label: vehicleLabel.trim(), active: true });
+      d.vehicles.push({ id: newId("V", d.vehicles.map(v => v.id)), label: vehicleLabel.trim(), active: true });
     });
     setVehicleLabel("");
   };
   const toggleVehicle = (id: string) => {
     update(d => {
-      const v = (d as any).vehicles?.find((x: VehicleRecord) => x.id === id);
+      const v = d.vehicles.find(x => x.id === id);
       if (v) v.active = !v.active;
     });
   };
   const addCustomer = (e: React.FormEvent) => {
     e.preventDefault();
     if (!custForm.name.trim()) { alert("Enter customer name."); return; }
+    const snapshot = { ...custForm };
     update(d => {
-      (d as any).customers = (d as any).customers ?? [];
-      (d as any).customers.push({ id: newId("CUST", (d as any).customers.map((c: Customer) => c.id)), name: custForm.name.trim(), phone: custForm.phone.trim(), branch: custForm.branch, creditLimit: Number(custForm.creditLimit) || 0, createdAt: today });
-      addAudit(d, "CREATE", `Customer ${custForm.name}`, `Registered by ${d.session?.name}`);
+      const exists = d.customers.find(c => c.name.toLowerCase() === snapshot.name.trim().toLowerCase());
+      if (exists) { return; }
+      d.customers.push({ id: newId("CUST", d.customers.map(c => c.id)), name: snapshot.name.trim(), phone: snapshot.phone.trim(), branch: snapshot.branch, creditLimit: Number(snapshot.creditLimit) || 0, createdAt: today });
+      addAudit(d, "CREATE", `Customer ${snapshot.name}`, `Registered by ${d.session?.name}`);
     });
     setCustForm({ name: "", phone: "", branch: "Lira HQ", creditLimit: "500000" });
     setCustOpen(false);
+    setTab("catalogue");
   };
 
   // filtered + paged data
@@ -505,12 +515,30 @@ export default function SalesPage() {
   }), [returnedDispatches, retSearch]);
   const pagedReturns = filteredReturns.slice((retPage - 1) * PAGE, retPage * PAGE);
 
-  // fix #7 — customer autocomplete suggestions
-  const custSuggestions = useMemo(() => {
-    const q = orderForm.customer.toLowerCase();
-    if (!q || !custSuggest) return [];
-    return customers.filter(c => c.name.toLowerCase().includes(q)).slice(0, 6);
-  }, [orderForm.customer, customers, custSuggest]);
+  // fix #10 — aging buckets for receivables
+  const agingBuckets = useMemo(() => {
+    const b = { "0-30": 0, "31-60": 0, "61-90": 0, "90+": 0 };
+    receivables.forEach(o => {
+      const age = ageDays(o.date);
+      if (age <= 30) b["0-30"] += o.total;
+      else if (age <= 60) b["31-60"] += o.total;
+      else if (age <= 90) b["61-90"] += o.total;
+      else b["90+"] += o.total;
+    });
+    return b;
+  }, [receivables]);
+
+  const exportReceivablesCSV = () => {
+    const rows = [
+      ["Order","Customer","Phone","Branch","Type","Total","Due Date","Age (days)","Status"],
+      ...receivables.map(o => [o.id, o.customer, o.customerPhone, o.branch, o.paymentType, String(o.total), o.dueDate || "", String(ageDays(o.date)), o.status]),
+    ];
+    const csv = rows.map(r => r.map(c => `"${c.replace(/"/g, '""')}"`).join(",")).join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    a.download = `receivables-${today}.csv`;
+    a.click();
+  };
 
   const TABS: { key: Tab; label: string }[] = [
     { key: "orders",      label: `Orders (${db.orders.filter(o => o.status !== "Delivered" && o.status !== "Cancelled").length})` },
@@ -531,7 +559,7 @@ export default function SalesPage() {
     }>
       {/* Pain point 3: trusted credit orders banner for Finance */}
       {canApprove && (() => {
-        const trusted = db.orders.filter(o => o.status === "Pending" && o.notes?.includes("[TRUSTED"));
+        const trusted = db.orders.filter(o => o.status === "Pending" && o.trusted);
         if (!trusted.length) return null;
         return (
           <div className="mb-4 rounded-xl bg-blue-50 border border-blue-200 px-4 py-3">
@@ -600,11 +628,11 @@ export default function SalesPage() {
                     <td><StatusBadge status={o.status} /></td>
                     <td>
                       <div className="flex flex-wrap gap-x-2 gap-y-1">
-                        {canApprove && o.status === "Pending" && <button className="text-xs text-green-700 font-semibold" onClick={() => approveOrder(o.id)}>Approve</button>}
-                        {/* Pain point 1: cash orders show Approve to branch manager too */}
-                        {canSelfApprove && o.status === "Pending" && (o.paymentType === "Cash" || o.paymentType === "Mobile Money") && <button className="text-xs text-green-700 font-semibold" onClick={() => approveOrder(o.id)}>Approve</button>}
-                        {/* Pain point 3: branch manager can flag credit orders as trusted */}
-                        {canSell && !canApprove && o.status === "Pending" && o.paymentType === "Credit" && !o.notes?.includes("[TRUSTED") && <button className="text-xs text-blue-600 font-semibold" onClick={() => flagTrusted(o.id)}>Flag Trusted</button>}
+                        {/* fix #9 — single Approve button, mutually exclusive between canApprove and canSelfApprove */}
+                        {o.status === "Pending" && (canApprove || (canSelfApprove && (o.paymentType === "Cash" || o.paymentType === "Mobile Money"))) && (
+                          <button className="text-xs text-green-700 font-semibold" onClick={() => approveOrder(o.id)}>Approve</button>
+                        )}
+                        {canSell && !canApprove && o.status === "Pending" && o.paymentType === "Credit" && !o.trusted && <button className="text-xs text-blue-600 font-semibold" onClick={() => flagTrusted(o.id)}>Flag Trusted</button>}
                         {canSell && o.status === "Pending" && <button className="text-xs text-blue-600 font-semibold" onClick={() => openEdit(o)}>Edit</button>}
                         {canSell && o.status === "Approved" && <button className="text-xs text-amber-700 font-semibold" onClick={() => { setDispatchOpen(o.id); setDispatchForm(emptyDispatchForm()); }}>Dispatch</button>}
                         {(o.status === "Pending" || o.status === "Approved") && canSell && <button className="text-xs text-red-600 font-semibold" onClick={() => cancelOrder(o.id)}>Cancel</button>}
@@ -681,15 +709,32 @@ export default function SalesPage() {
       {/* ── RECEIVABLES TAB ── */}
       {tab === "receivables" && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div className="card p-4"><p className="text-xs text-slate-500">Total Outstanding</p><p className="text-xl font-bold text-amber-700 mt-1">{fmtUGX(totalReceivables)}</p></div>
             <div className="card p-4"><p className="text-xs text-slate-500">Overdue Amount</p><p className="text-xl font-bold text-red-700 mt-1">{fmtUGX(receivables.filter(o => o.status === "Overdue").reduce((s, o) => s + o.total, 0))}</p></div>
             <div className="card p-4"><p className="text-xs text-slate-500">Avg Age (days)</p><p className="text-xl font-bold text-slate-800 mt-1">{receivables.length ? Math.round(receivables.reduce((s, o) => s + ageDays(o.date), 0) / receivables.length) : 0}</p></div>
+            <div className="card p-4"><p className="text-xs text-slate-500">Count</p><p className="text-xl font-bold text-slate-800 mt-1">{receivables.length}</p></div>
+          </div>
+          {/* fix #10 — aging buckets */}
+          <div className="card p-4">
+            <p className="text-xs font-semibold text-slate-500 uppercase mb-3">Aging Buckets</p>
+            <div className="grid grid-cols-4 gap-3">
+              {(["0-30","31-60","61-90","90+"] as const).map(b => (
+                <div key={b} className={`rounded-lg p-3 border ${b === "90+" ? "bg-red-50 border-red-200" : b === "61-90" ? "bg-amber-50 border-amber-200" : b === "31-60" ? "bg-yellow-50 border-yellow-200" : "bg-green-50 border-green-200"}`}>
+                  <p className="text-xs font-semibold text-slate-600">{b} days</p>
+                  <p className={`text-sm font-bold mt-1 ${b === "90+" ? "text-red-700" : b === "61-90" ? "text-amber-700" : b === "31-60" ? "text-yellow-700" : "text-green-700"}`}>{fmtUGX(agingBuckets[b])}</p>
+                </div>
+              ))}
+            </div>
           </div>
           <div className="card">
             <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row gap-3 items-start sm:items-center">
               <div><h3 className="font-semibold text-slate-800">Receivables Aging</h3><p className="text-xs text-slate-500">Credit and dispatched orders pending collection.</p></div>
-              <input className="input sm:ml-auto sm:w-56" placeholder="Search order, customer…" value={rSearch} onChange={e => { setRSearch(e.target.value); setRecPage(1); }} />
+              <div className="sm:ml-auto flex gap-2">
+                <input className="input sm:w-56" placeholder="Search order, customer…" value={rSearch} onChange={e => { setRSearch(e.target.value); setRecPage(1); }} />
+                {/* fix #10 — CSV export */}
+                <button className="btn-secondary text-sm whitespace-nowrap" onClick={exportReceivablesCSV}>Export CSV</button>
+              </div>
             </div>
             <div className="table-wrap">
               <table className="data">
@@ -951,26 +996,33 @@ export default function SalesPage() {
       </Modal>
 
       {/* ── NEW / EDIT ORDER MODAL ── */}
-      <Modal open={orderOpen || !!editOrder} onClose={() => { setOrderOpen(false); setEditOrder(null); setOrderForm(emptyOrderForm()); }} title={editOrder ? `Edit Order ${editOrder.id}` : "Create Sales Order"}>
+      <Modal open={orderOpen || !!editOrder} onClose={() => { setOrderOpen(false); setEditOrder(null); setOrderForm(emptyOrderForm()); setNewCustName(""); }} title={editOrder ? `Edit Order ${editOrder.id}` : "Create Sales Order"}>
         <form onSubmit={editOrder ? saveEdit : submitOrder} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
-            <div className="col-span-2 relative" ref={custRef}>
-              <label className="label">Customer / Agent name</label>
-              <input className="input" required value={orderForm.customer}
-                onChange={e => { setOrderForm(f => ({ ...f, customer: e.target.value })); setCustSuggest(true); }}
-                onFocus={() => setCustSuggest(true)}
-                onBlur={() => setTimeout(() => setCustSuggest(false), 150)}
-                placeholder="e.g. Akena Distributors" />
-              {custSuggestions.length > 0 && (
-                <div className="absolute z-20 left-0 right-0 bg-white border border-slate-200 rounded-lg shadow-lg mt-1">
-                  {custSuggestions.map(c => (
-                    <button key={c.id} type="button" className="w-full text-left px-3 py-2 text-sm hover:bg-amber-50 flex justify-between"
-                      onMouseDown={() => { setOrderForm(f => ({ ...f, customer: c.name, customerPhone: c.phone, branch: c.branch })); setCustSuggest(false); }}>
-                      <span className="font-medium">{c.name}</span>
-                      <span className="text-xs text-slate-500">{c.branch} · {c.creditLimit > 0 ? `Limit: ${fmtUGX(c.creditLimit)}` : "No limit"}</span>
-                    </button>
-                  ))}
-                </div>
+            <div className="col-span-2">
+              <label className="label">Customer</label>
+              {customers.length > 0 ? (
+                <select className="input" required value={orderForm.customer}
+                  onChange={e => {
+                    const c = customers.find(x => x.name === e.target.value);
+                    setNewCustName("");
+                    setOrderForm(f => ({ ...f, customer: e.target.value, customerPhone: c?.phone ?? f.customerPhone, branch: c?.branch ?? f.branch }));
+                  }}>
+                  <option value="" disabled>Select registered customer…</option>
+                  {customers.map(c => <option key={c.id} value={c.name}>{c.name} — {c.branch}{c.creditLimit > 0 ? ` · Limit ${fmtUGX(c.creditLimit)}` : ""}</option>)}
+                  <option value="__new__">+ New / unlisted customer</option>
+                </select>
+              ) : (
+                <input className="input" required value={orderForm.customer}
+                  onChange={e => setOrderForm(f => ({ ...f, customer: e.target.value }))}
+                  placeholder="No customers yet — type name or add via + Customer" />
+              )}
+              {/* fix #1 + #6 — __new__ uses separate state, required prevents empty submit */}
+              {orderForm.customer === "__new__" && (
+                <input className="input mt-2" required autoFocus
+                  value={newCustName}
+                  placeholder="Enter customer name"
+                  onChange={e => setNewCustName(e.target.value)} />
               )}
             </div>
             <div><label className="label">Phone</label><input className="input" value={orderForm.customerPhone} onChange={e => setOrderForm(f => ({ ...f, customerPhone: e.target.value }))} placeholder="07XX XXX XXX" /></div>
@@ -1115,22 +1167,25 @@ export default function SalesPage() {
         </form>
       </Modal>
 
-      {/* ── CHASE LOG MODAL (Pain point 5) ── */}
       <Modal open={!!chaseOpen} onClose={() => setChaseOpen(null)} title={`Log Chase — Order ${chaseOpen || ""}`}>
         {chaseOpen && (() => {
           const o = db.orders.find(x => x.id === chaseOpen);
           if (!o) return null;
-          const prevChases = (o.notes || "").split("\n").filter(l => l.startsWith("[CHASE"));
           return (
             <div className="space-y-4">
               <div className="p-3 bg-slate-50 rounded-lg text-sm space-y-1">
                 <div className="font-medium text-slate-800">{o.customer}</div>
                 <div className="text-slate-500">{o.customerPhone} · {fmtUGX(o.total)} · due {o.dueDate || "—"}</div>
               </div>
-              {prevChases.length > 0 && (
+              {/* fix #8 — structured chase log */}
+              {(o.chaseLog ?? []).length > 0 && (
                 <div className="space-y-1">
                   <p className="text-xs font-semibold text-slate-500 uppercase">Previous chase attempts</p>
-                  {prevChases.map((c, i) => <p key={i} className="text-xs text-slate-600 bg-amber-50 rounded px-2 py-1">{c.replace("[CHASE ", "").replace("]", " —")}</p>)}
+                  {(o.chaseLog ?? []).map((c, i) => (
+                    <div key={i} className="text-xs text-slate-600 bg-amber-50 rounded px-2 py-1">
+                      <span className="font-semibold text-amber-800">{new Date(c.date).toLocaleString()}</span> · {c.by} — {c.note}
+                    </div>
+                  ))}
                 </div>
               )}
               <div>

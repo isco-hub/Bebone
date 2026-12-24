@@ -2,8 +2,7 @@ import { Controller, Get, Post, Patch, Param, Req, Body, UnauthorizedException, 
 import { Request } from 'express';
 import { DbService } from '../db/db.service';
 import { isAdminRole } from '../permissions';
-
-const SESSION_COOKIE = 'bebone_session';
+import { SESSION_COOKIE } from '../constants';
 
 @Controller('api/v1/users')
 export class UsersController {
