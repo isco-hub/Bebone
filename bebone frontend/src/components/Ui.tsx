@@ -9,6 +9,9 @@ export function StatusBadge({ status }: { status: string }) {
     'Medium':'bg-amber-100 text-amber-800','PM':'bg-sky-100 text-sky-800','Corrective':'bg-purple-100 text-purple-800','Inspection':'bg-cyan-100 text-cyan-800',
     'Changeover':'bg-violet-100 text-violet-800','CIP/Sanitation':'bg-teal-100 text-teal-800','Material Shortage':'bg-orange-100 text-orange-800','Quality Hold':'bg-rose-100 text-rose-800','Utility':'bg-slate-100 text-slate-700','No Demand':'bg-slate-100 text-slate-700','Other':'bg-slate-100 text-slate-700',
     'Daily':'bg-green-100 text-green-800','Weekly':'bg-sky-100 text-sky-800','Monthly':'bg-indigo-100 text-indigo-800','Quarterly':'bg-purple-100 text-purple-800',
+    'Partial':'bg-orange-100 text-orange-800','Returned':'bg-red-100 text-red-800','Cash':'bg-emerald-100 text-emerald-800','Credit':'bg-indigo-100 text-indigo-800',
+    'Mobile Money':'bg-sky-100 text-sky-800','Pending Approval':'bg-amber-100 text-amber-800','Sent':'bg-green-100 text-green-800','Failed':'bg-red-100 text-red-800',
+    'Active':'bg-green-100 text-green-800','Inactive':'bg-slate-100 text-slate-700',
   };
   return <span className={`badge ${map[status] || 'bg-slate-100 text-slate-700'}`}>{status}</span>;
 }

@@ -52,7 +52,6 @@ export default function InventoryPage() {
   const user = db.session?.name || "System";
   const canInv = can(role, "inventory") || can(role, "admin");  // operators only
   const canApprove = can(role, "approve");  // Finance/GM — large adjustments + transfers only
-  const canExport = can(role, "export");    // Finance/GM — CSV exports
   const isGM = role.toLowerCase().includes("gm") || role.toLowerCase().includes("executive");
 
   // safe aliases
@@ -228,8 +227,8 @@ export default function InventoryPage() {
         reason: `QA-released lot ${lot.id} — approved by ${user}`,
         reference: lot.id, by: user, at: new Date().toLocaleString(),
       });
-      // mark lot as posted so it leaves the queue
-      lot.stockPosted = true;
+      if (qty >= lot.qty) lot.stockPosted = true;
+      else lot.qty = Math.round((lot.qty - qty) * 1000) / 1000;
       addAudit(d, "RM_RECEIPT", mat.sku, `+${qty} ${mat.unit} from lot ${lot.id} → ${branch} approved by ${user}`);
       notify(d, "stock", `Raw material receipt approved: ${qty} ${mat.unit} of ${mat.name} from lot ${lot.id} posted to ${branch}.`, "low");
       queueSync(d, "RMReceipt", `${mat.sku} +${qty} from lot ${lot.id}`, { lotId: lot.id });
@@ -374,7 +373,7 @@ export default function InventoryPage() {
       const before = mat.onHand;
       if (rmMoveForm.type === "Receive") mat.onHand += qty;
       else if (rmMoveForm.type === "Issue") mat.onHand = Math.max(0, mat.onHand - qty);
-      else mat.onHand = Math.max(0, mat.onHand + qty); // Adjust (signed)
+      else mat.onHand = Math.max(0, mat.onHand + qty);
       mat.status = rmStatus(mat);
       if (rmMoveForm.type === "Receive") mat.lastReceived = todayISO();
       const mvId = newId("RMM", d.rawMaterialMovements.map(m => m.id));
@@ -595,7 +594,7 @@ export default function InventoryPage() {
                       </td>
                     </tr>
                   ))}
-                  {!pagedRM.length && <tr><td colSpan={12} className="text-center text-slate-400 py-8">No raw materials. Click "+ Raw Material" to add.</td></tr>}
+                   {!pagedRM.length && <tr><td colSpan={12} className="text-center text-slate-400 py-8">No raw materials. Click &quot;+ Raw Material&quot; to add.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -880,10 +879,10 @@ export default function InventoryPage() {
                             <td>{l.unit}</td>
                             <td className="text-xs">{l.expiry}</td>
                             <td>
-                              <button className="text-xs text-emerald-700 font-semibold"
+                              {canInv && <button className="text-xs text-emerald-700 font-semibold"
                                 onClick={() => setRmReceiptForm({ lotId: l.id, qty: String(l.qty), branch: db.session?.branch || "Lira Plant" })}>
                                 Approve Receipt
-                              </button>
+                              </button>}
                             </td>
                           </tr>
                         ))}
@@ -1182,7 +1181,7 @@ export default function InventoryPage() {
             </div>
             <div>
               <label className="label">Quantity ({rmMoveOpen.unit})</label>
-              <input className="input" type="number" min="0.001" step="0.001" required value={rmMoveForm.qty} onChange={e => setRmMoveForm(f => ({ ...f, qty: e.target.value }))} />
+              <input className="input" type="number" min={rmMoveForm.type === "Adjust" ? undefined : "0.001"} step="0.001" required value={rmMoveForm.qty} onChange={e => setRmMoveForm(f => ({ ...f, qty: e.target.value }))} />
             </div>
             <div>
               <label className="label">Reason</label>

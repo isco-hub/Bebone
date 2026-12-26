@@ -1,39 +1,37 @@
 # BebOne Web (Frontend)
 
-Responsive Next.js frontend for the Beb Wine Company Limited operations platform (based on `BebOne_System_Design_Document.docx`).
+Responsive Next.js 14 frontend for the Beb Wine Company Limited operations platform. See the [root README](../../README.md) for the full system overview.
 
 ## Stack
-- Next.js 14 (App Router) + TypeScript
-- Tailwind CSS
-- PWA manifest (installable shell)
-- Role-based demo navigation and workflows
 
-## Implemented Modules (MVP UI)
-- Login / role-based demo access
-- Operations Dashboard (KPIs, alerts, production trend, branch performance, active batches, orders)
-- CFSM Farmer Intake (delivery capture form, lot/payment status)
-- Production & Batches (batch creation, progress/yield/status)
-- QA & Traceability (lot trace forward/backward, hold/release actions)
-- Inventory & Warehouse (stock by SKU/branch, FEFO/expiry status)
-- Sales & Distribution (order capture, status tracking)
-- Maintenance & OEE (work orders, line OEE snapshot)
-- Reports (operational/compliance report catalog)
-- Admin/Security (users/roles, system health, audit log)
+- Next.js 14 (App Router) + React 18 + TypeScript
+- Tailwind CSS
+- TanStack Query (server state, optimistic updates, conflict retry)
+- PWA manifest (installable shell)
+
+## Routes
+
+Public: `/` (landing), `/login`, `/setup` (first admin).
+
+Authenticated (role-guarded via `RouteGuard`): `/dashboard`, `/intake`, `/production`, `/qa`, `/inventory`, `/sales`, `/maintenance`, `/reports`, `/notifications`, `/admin`.
+
+## Data & authentication
+
+All operational data comes from the NestJS API (`NEXT_PUBLIC_API_URL`, default `http://localhost:4002` in `.env.local`), not local demo files. `src/lib/store.ts` provides `useDB()` with optimistic `PUT /api/v1/state` updates, 409 conflict retries, 401 refresh handling, and client-side RBAC helpers (`can`, `canAccess`, `roleHome`, `allowedNav`). Domain types and defaults live in `src/lib/schema.ts` and `src/lib/types.ts`; reporting and production calculations live in `src/lib/reports.ts` and `src/lib/production.ts`.
 
 ## Run
+
 ```bash
 npm install
 npm run dev
 ```
-Open http://localhost:3000
+
+Open `http://localhost:3000`.
 
 ## Quality checks
+
 ```bash
 npm run lint
 npx tsc --noEmit
+npm run build
 ```
-
-## Notes
-- This is a frontend MVP with demo data in `src/lib/data.ts`.
-- API integration points are designed to map to the SDD `/api/v1/*` endpoints (auth, intake, production, QA/trace, inventory, sales, maintenance, reports).
-- For production: connect Django/DRF backend, enable real auth/MFA, offline sync queue, and MoMo/SMS integrations.

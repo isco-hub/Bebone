@@ -1,5 +1,5 @@
 import { Controller, Get } from '@nestjs/common';
-import { DbService } from '../db/db.service';
+import { DbService } from '../db/db.service.js';
 
 @Controller('api/v1/health')
 export class HealthController {

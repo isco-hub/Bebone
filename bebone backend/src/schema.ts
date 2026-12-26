@@ -1,12 +1,12 @@
-import type { Delivery, Order, StockItem, Lot, Alert, WorkOrder, Batch, DowntimeEvent, SparePart, SpareMovement, PMSchedule, RawMaterial, RawMaterialMovement, QCTestResult, QCHoldRecord } from './types';
+import type { Delivery, OrderLine, Order, StockItem, Lot, Alert, WorkOrder, Batch, DowntimeEvent, SparePart, SpareMovement, PMSchedule, RawMaterial, RawMaterialMovement, QCTestResult, QCHoldRecord } from './types.js';
 
 export type Session = { name: string; role: string; branch: string; email: string; mfa: boolean; signedInAt: string; };
 export type Farmer = { id: string; name: string; phone: string; district: string; village: string; crop: string; contract: string; status: 'Active'|'Inactive'; };
 export type Payout = { id: string; deliveryId: string; farmer: string; amount: number; phone: string; provider: 'MTN MoMo'|'Airtel Money'; status: 'Pending Approval'|'Approved'|'Sent'|'Failed'; approvedBy?: string; ref?: string; createdAt: string; };
 export type Dispatch = {
   id: string; orderId: string; customer: string; customerPhone: string; branch: string;
-  lines: import('./types').OrderLine[];
-  deliveredLines?: import('./types').OrderLine[];
+  lines: OrderLine[];
+  deliveredLines?: OrderLine[];
   total: number;
   status: 'Draft'|'Dispatched'|'Delivered'|'Partial'|'Returned';
   vehicle?: string; driver?: string; driverPhone?: string; route?: string;

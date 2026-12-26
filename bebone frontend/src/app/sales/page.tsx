@@ -1,7 +1,7 @@
 "use client";
 import { useState, useMemo, useEffect } from "react";
 import AppShell from "@/components/AppShell";
-import { StatusBadge, Modal, ProgressBar } from "@/components/Ui";
+import { StatusBadge, Modal } from "@/components/Ui";
 import { useDB, addAudit, notify, queueSync, can, fmtUGX, newId } from "@/lib/store";
 import { todayISO } from "@/lib/production";
 import type { Order, OrderLine, ChaseEntry } from "@/lib/types";
@@ -222,7 +222,7 @@ export default function SalesPage() {
     const id = newId("SO", db.orders.map(o => o.id));
     const dueDate = orderForm.paymentType === "Credit" ? addDays(today, creditDaysNum) : undefined;
     const isCashOrder = orderForm.paymentType === "Cash" || orderForm.paymentType === "Mobile Money";
-    const autoApprove = isCashOrder && canSell;
+    const autoApprove = isCashOrder && canSell && stockAvailable(orderForm.lines);
     const order: Order = {
       id, customer: resolvedCustomer, customerPhone: orderForm.customerPhone.trim(),
       branch: orderForm.branch, paymentType: orderForm.paymentType,
@@ -376,6 +376,14 @@ export default function SalesPage() {
       dsp.podTime = podTime;
       const order = d.orders.find(x => x.id === dsp.orderId);
       if (order) order.status = isPartial ? "Dispatched" : "Delivered";
+      if (isPartial) {
+        dsp.lines.forEach(line => {
+          const delivered = deliveredLines.find(l => l.sku === line.sku)?.qty || 0;
+          const undelivered = Math.max(0, line.qty - delivered);
+          const item = d.stock.find(s => s.sku === line.sku);
+          if (item && undelivered > 0) item.onHand += undelivered;
+        });
+      }
       addAudit(d, "POD", `Dispatch ${dsp.id}`, `${isPartial ? "Partial delivery" : "Delivered"} to ${dsp.customer} · Received by ${podForm.podName}`);
       queueSync(d, "PoD", `PoD captured for ${dsp.id}`, { id: dsp.id });
       notify(d, "sync", `PoD confirmed: ${dsp.id} ${isPartial ? "partially" : "fully"} delivered to ${dsp.customer}.`, "low");
@@ -392,7 +400,7 @@ export default function SalesPage() {
       if (!dsp) return;
       dsp.status = "Returned";
       dsp.returnReason = returnReason.trim();
-      dsp.lines.forEach(line => {
+      (dsp.deliveredLines ?? dsp.lines).forEach(line => {
         const item = d.stock.find(s => s.sku === line.sku);
         if (item) item.onHand += line.qty;
       });
@@ -411,6 +419,10 @@ export default function SalesPage() {
     if (!o) return;
     if (o.paymentType === "Credit" && !canApprove) {
       alert(`Credit collection for ${o.customer} must be confirmed by Finance/GM.\nUse \"Flag Trusted\" to notify Finance, or ask Finance to record this collection.`);
+      return;
+    }
+    if (!db.dispatches.some(dsp => dsp.orderId === id && (dsp.status === "Delivered" || dsp.status === "Partial"))) {
+      alert("Capture Proof of Delivery before recording collection.");
       return;
     }
     if (!confirm(`Confirm payment collection for order ${id}?\nCustomer: ${o.customer}\nAmount: ${fmtUGX(o.total)}\n\nThis will mark the order as Delivered.`)) return;
@@ -529,6 +541,7 @@ export default function SalesPage() {
   }, [receivables]);
 
   const exportReceivablesCSV = () => {
+    if (!canApprove) { alert("Finance/GM role required to export receivables."); return; }
     const rows = [
       ["Order","Customer","Phone","Branch","Type","Total","Due Date","Age (days)","Status"],
       ...receivables.map(o => [o.id, o.customer, o.customerPhone, o.branch, o.paymentType, String(o.total), o.dueDate || "", String(ageDays(o.date)), o.status]),
@@ -693,7 +706,7 @@ export default function SalesPage() {
                             setPodForm({ podName: "", podPhone: "", podNote: "", gps: "2.2499,32.9000", signature: "", partial: false, deliveredLines: d.lines.map(l => ({ ...l })) });
                           }}>Capture PoD</button>
                         )}
-                        {canSell && d.status === "Dispatched" && <button className="text-xs text-red-600 font-semibold" onClick={() => { setReturnOpen(d.id); setReturnReason(""); }}>Return</button>}
+                        {canSell && (d.status === "Dispatched" || d.status === "Partial") && <button className="text-xs text-red-600 font-semibold" onClick={() => { setReturnOpen(d.id); setReturnReason(""); }}>Return</button>}
                       </div>
                     </td>
                   </tr>
@@ -733,7 +746,7 @@ export default function SalesPage() {
               <div className="sm:ml-auto flex gap-2">
                 <input className="input sm:w-56" placeholder="Search order, customer…" value={rSearch} onChange={e => { setRSearch(e.target.value); setRecPage(1); }} />
                 {/* fix #10 — CSV export */}
-                <button className="btn-secondary text-sm whitespace-nowrap" onClick={exportReceivablesCSV}>Export CSV</button>
+                {canApprove && <button className="btn-secondary text-sm whitespace-nowrap" onClick={exportReceivablesCSV}>Export CSV</button>}
               </div>
             </div>
             <div className="table-wrap">
@@ -1145,7 +1158,7 @@ export default function SalesPage() {
       {/* ── ADD PRODUCT MODAL ── */}
       <Modal open={prodOpen} onClose={() => setProdOpen(false)} title="Add Product to Catalogue">
         <form onSubmit={addProduct} className="space-y-4">
-          <div><label className="label">SKU</label><input className="input" required value={prodForm.sku} onChange={e => setProdForm(f => ({ ...f, sku: e.target.value }))} placeholder="e.g. BBM-500-PET" /></div>
+          <div><label className="label">SKU</label><input className="input" required value={prodForm.sku} onChange={e => setProdForm(f => ({ ...f, sku: e.target.value }))} placeholder="e.g. BBMF-500-PET" /></div>
           <div><label className="label">Product name</label><input className="input" required value={prodForm.product} onChange={e => setProdForm(f => ({ ...f, product: e.target.value }))} placeholder="e.g. Beb Big Men 500ml PET" /></div>
           <div><label className="label">Unit price (UGX)</label><input className="input" required type="number" min="0" value={prodForm.unitPrice} onChange={e => setProdForm(f => ({ ...f, unitPrice: e.target.value }))} placeholder="e.g. 3500" /></div>
           <div className="flex gap-2 justify-end"><button type="button" className="btn-ghost" onClick={() => setProdOpen(false)}>Cancel</button><button type="submit" className="btn-primary">Add Product</button></div>

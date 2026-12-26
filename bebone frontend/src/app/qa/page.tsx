@@ -3,7 +3,7 @@ import { useState, useMemo, useEffect } from "react";
 import AppShell from "@/components/AppShell";
 import { StatusBadge, Modal } from "@/components/Ui";
 import { useDB, addAudit, notify, can, newId, queueSync } from "@/lib/store";
-import { postLotToStock, removeLotFromStock, todayISO } from "@/lib/production";
+import { postLotToStock, removeLotFromStock } from "@/lib/production";
 import type { QCTestResult, QCHoldRecord } from "@/lib/types";
 
 const PAGE = 20;
@@ -27,10 +27,9 @@ export default function QAPage() {
   const { db, update, refresh } = useDB();
   const role = db.session?.role || "";
   const user = db.session?.name || "System";
-  const canQa = can(role, "qa") || can(role, "approve"); // QA Officer + Production; GM via approve for override
+  const canQa = can(role, "qa");
   const isGM = role.toLowerCase().includes("gm") || role.toLowerCase().includes("executive");
-  const canOverride = can(role, "override"); // GM only — override hold without QA role
-  const canExport = can(role, "export");
+  const canOverride = can(role, "override");
 
   // safe aliases
   const lots = db.lots ?? [];
@@ -140,7 +139,7 @@ export default function QAPage() {
   // ── handlers ──────────────────────────────────────────────────────────────
 
   const openHold = (lotId: string, product: string) => {
-    if (!canQa) { alert("QA/Production/GM role required."); return; }
+    if (!canQa) { alert("QA Officer or Production Manager role required."); return; }
     setHoldForm({ reason: "", category: "Other", correctiveAction: "" });
     setHoldModal({ lotId, product });
   };
@@ -167,7 +166,7 @@ export default function QAPage() {
   };
 
   const openRelease = (lotId: string, product: string, type: string, expiry: string) => {
-    if (!canQa) { alert("QA/Production/GM role required."); return; }
+    if (!canQa) { alert("QA Officer or Production Manager role required."); return; }
     setReleaseModal({ lotId, product, type, expiry });
   };
 
@@ -241,7 +240,7 @@ export default function QAPage() {
       addAudit(d, "RECALL", `Lot ${l.id}`, `Recall initiated by ${user}: ${recallNote}`);
       notify(d, "qa", `🚨 RECALL initiated for Lot ${l.id} (${l.product}). ${recallNote}`, "high");
       // notify all branches via alerts
-      const affected = db.dispatches.filter(disp => db.stock.some(s => (s.lotIds || []).includes(l.id) && s.branch === disp.branch));
+      const affected = d.dispatches.filter(disp => d.stock.some(s => (s.lotIds || []).includes(l.id) && s.branch === disp.branch));
       const branches = Array.from(new Set(affected.map(disp => disp.branch)));
       if (branches.length) notify(d, "qa", `Recall affects branches: ${branches.join(", ")}. Quarantine stock immediately.`, "high");
       queueSync(d, "Recall", `Lot ${l.id} recall`, { lotId: l.id, note: recallNote });
@@ -251,7 +250,6 @@ export default function QAPage() {
   };
 
   // ── render ────────────────────────────────────────────────────────────────
-  const today = todayISO();
   const pendingCount = lots.filter(l => l.qc === "Pending").length;
   const holdCount = lots.filter(l => l.qc === "Hold").length;
   const releasedCount = lots.filter(l => l.qc === "Released").length;
@@ -315,7 +313,7 @@ export default function QAPage() {
             <button className="btn-primary" onClick={() => setTraceLotId(traceQuery)}>Trace</button>
           </div>
           {traceLotId && !tracedLot && (
-            <p className="text-xs text-red-600 mt-2">No lot found for "{traceLotId}". Try a different ID or product name.</p>
+            <p className="text-xs text-red-600 mt-2">No lot found for &quot;{traceLotId}&quot;. Try a different ID or product name.</p>
           )}
         </div>
 

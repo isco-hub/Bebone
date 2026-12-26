@@ -2,7 +2,7 @@
 import { useMemo, useState } from "react";
 import AppShell from "@/components/AppShell";
 import { StatusBadge, Modal } from "@/components/Ui";
-import { useDB, addAudit, markAlertRead, archiveAlert, flushSyncQueue } from "@/lib/store";
+import { useDB, addAudit, markAlertRead, archiveAlert } from "@/lib/store";
 import type { Alert } from "@/lib/types";
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -98,7 +98,6 @@ export default function NotificationsPage() {
   const syncNow = async () => {
     setSyncingNow(true);
     try {
-      await flushSyncQueue();
       update(d => {
         d.syncQueue = d.syncQueue.map(s =>
           s.status === "Pending Sync" ? { ...s, status: "Synced" as const } : s

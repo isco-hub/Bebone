@@ -6,20 +6,19 @@ import { login, roleHome } from "@/lib/store";
 
 export default function LoginPage() {
   const router = useRouter();
-  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [remember, setRemember] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    if (!username || !password) { setError("Username and password are required"); return; }
+    if (!email || !password) { setError("Email and password are required"); return; }
     setLoading(true);
     try {
-      const session = await login(username, password);
+      const session = await login(email, password);
       router.push(roleHome(session.role));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in");
@@ -51,15 +50,15 @@ export default function LoginPage() {
           <p className="text-slate-500 text-sm mb-7">Welcome back, please login to your account</p>
 
           <form onSubmit={submit} className="space-y-4">
-            {/* Username */}
             <div className="flex items-center rounded-xl px-4 py-3 border border-slate-200 bg-slate-50 focus-within:border-amber-500 focus-within:ring-2 focus-within:ring-amber-500/20 transition-all">
               <input
                 className="flex-1 bg-transparent text-slate-800 placeholder-slate-400 text-sm outline-none"
-                type="text"
-                placeholder="User Name"
-                autoComplete="username"
-                value={username}
-                onChange={e => setUsername(e.target.value)}
+                type="email"
+                placeholder="Email"
+                autoComplete="email"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+                required
               />
               <svg className="w-5 h-5 text-slate-400 shrink-0" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />
@@ -89,22 +88,6 @@ export default function LoginPage() {
                 )}
               </button>
             </div>
-
-            {/* Remember me */}
-            <label className="flex items-center gap-2 cursor-pointer">
-              <div
-                onClick={() => setRemember(v => !v)}
-                className="w-5 h-5 rounded flex items-center justify-center shrink-0 transition-colors"
-                style={{ background: remember ? "#d97706" : "#f1f5f9", border: `1px solid ${remember ? "#d97706" : "#cbd5e1"}` }}
-              >
-                {remember && (
-                  <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" strokeWidth={3} viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-                  </svg>
-                )}
-              </div>
-              <span className="text-slate-600 text-sm">Remember me</span>
-            </label>
 
             {error && <p className="text-red-500 text-xs">{error}</p>}
 

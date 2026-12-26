@@ -57,7 +57,7 @@ export class SessionEntity {
   @Column({ type: 'timestamptz' })
   expires_at: Date;
 
-  // refresh token rotation
+  @Index({ unique: true })
   @Column({ type: 'varchar', nullable: true })
   refresh_token: string | null;
 

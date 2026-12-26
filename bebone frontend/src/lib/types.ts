@@ -1,4 +1,4 @@
-export type Role = 'GM' | 'Production Manager' | 'QA Officer' | 'Inventory Manager' | 'Sales/Branch Manager' | 'Field Officer' | 'Finance/Admin' | 'Maintenance Tech' | 'Admin';
+export type Role = 'GM' | 'GM / Executive' | 'Production Manager' | 'QA Officer' | 'Inventory Manager' | 'Sales/Branch Manager' | 'Field Officer' | 'Finance/Admin' | 'Maintenance Tech' | 'Admin';
 
 export interface User {
   name: string;

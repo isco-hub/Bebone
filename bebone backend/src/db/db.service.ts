@@ -2,8 +2,8 @@ import { Injectable, OnModuleInit } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import { emptyDB, DEFAULT_SETTINGS, type DB, type UserRecord } from '../schema';
-import { AppStateEntity, UserEntity, SessionEntity } from './entities';
+import { emptyDB, DEFAULT_SETTINGS, type DB, type UserRecord } from '../schema.js';
+import { AppStateEntity, UserEntity, SessionEntity } from './entities.js';
 
 // Cached defaults — avoids allocating large arrays on every getState() call
 const EMPTY_DB_DEFAULTS = emptyDB();
@@ -46,22 +46,29 @@ export class DbService implements OnModuleInit {
   async getState(): Promise<{ data: DB; version: number }> {
     const row = await this.stateRepo.findOneOrFail({ where: { id: 1 } });
     const parsed = JSON.parse(row.data) as DB;
-    return { data: { ...EMPTY_DB_DEFAULTS, ...parsed, settings: { ...EMPTY_SETTINGS, ...(parsed.settings || {}) } }, version: row.version };
+    return { data: { ...EMPTY_DB_DEFAULTS, ...parsed, settings: { ...EMPTY_SETTINGS, ...parsed.settings } }, version: row.version };
   }
 
   async saveState(data: DB, version: number): Promise<{ version: number; conflict: boolean }> {
     const clean = { ...data, session: null };
+    const schema = process.env.DB_SCHEMA && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(process.env.DB_SCHEMA)
+      ? `"${process.env.DB_SCHEMA}".` : '';
     const result = await this.dataSource.query(
-      `UPDATE app_state SET data = $1, version = version + 1, updated_at = NOW() WHERE id = 1 AND version = $2 RETURNING version`,
+      `UPDATE ${schema}app_state SET data = $1, version = version + 1, updated_at = NOW() WHERE id = 1 AND version = $2 RETURNING version`,
       [JSON.stringify(clean), version],
     );
-    if (!result[1]) return { version: (await this.getState()).version, conflict: true };
-    return { version: result[0][0].version as number, conflict: false };
+    if (!result.length || !result[0]) return { version: (await this.getState()).version, conflict: true };
+    return { version: result[0].version as number, conflict: false };
   }
 
-  async resetOperationalState() {
+  async resetOperationalState(actor = 'System') {
     const current = await this.getState();
-    return this.saveState(emptyDB(), current.version);
+    const reset = emptyDB();
+    reset.audit.unshift({
+      time: new Date().toISOString(), user: actor, action: 'RESET_OPERATIONAL_STATE',
+      entity: 'app_state', detail: 'Operational state reset to defaults',
+    });
+    return this.saveState(reset, current.version);
   }
 
   async userCount() {
@@ -71,6 +78,7 @@ export class DbService implements OnModuleInit {
   async createUser(input: { name: string; email: string; password: string; role: string; branch: string; status?: string }) {
     const email = input.email.trim().toLowerCase();
     if (!input.name.trim() || !email || !input.password) throw new Error('Name, email, and password are required');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Invalid email');
     if (input.password.length < 8) throw new Error('Password must be at least 8 characters');
     const existing = await this.userRepo.findOne({ where: { email } });
     if (existing) throw new Error('A user with this email already exists');
@@ -139,7 +147,7 @@ export class DbService implements OnModuleInit {
   async getSessionUser(token: string) {
     const row = await this.sessionRepo.findOne({ where: { token } });
     if (!row) return null;
-    if (row.expires_at < new Date()) return null; // expired — client must refresh
+    if (row.expires_at < new Date()) return null;
     const user = await this.getUserById(row.user_id);
     if (!user || user.status !== 'Active') return null;
     return { user, signedInAt: row.created_at.toISOString() };
@@ -147,6 +155,10 @@ export class DbService implements OnModuleInit {
 
   async deleteSession(token: string) {
     await this.sessionRepo.delete({ token });
+  }
+
+  async deleteSessionByRefresh(refreshToken: string) {
+    await this.sessionRepo.delete({ refresh_token: refreshToken });
   }
 
   async listUsers() {

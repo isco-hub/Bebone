@@ -5,7 +5,7 @@ import { StatusBadge } from "@/components/Ui";
 import { useDB, addAudit, resetDB, can, fetchUsers, createUser, setUserStatus, fetchHealth } from "@/lib/store";
 import type { UserRecord } from "@/lib/schema";
 
-type Health = { ok: boolean; database: string; version: number; users: number; counts: Record<string, number> };
+type Health = { ok: boolean; database: string; version: number };
 
 export default function AdminPage() {
   const { db, update } = useDB();
@@ -88,18 +88,17 @@ export default function AdminPage() {
     }
   };
 
-  const counts = health?.counts || {};
   const healthRows: [string, string][] = [
     ["API / App", health?.ok ? "Online" : "Unavailable"],
     ["Database", health ? health.database : "Checking"],
     ["State version", health ? String(health.version) : "—"],
-    ["Users", health ? String(health.users) : String(users.length)],
-    ["Batches", String(counts.batches || 0)],
-    ["Work orders", String(counts.workOrders || 0)],
-    ["Downtime events", String(counts.downtimeEvents || 0)],
-    ["Orders", String(counts.orders || 0)],
-    ["Deliveries", String(counts.deliveries || 0)],
-    ["Stock rows", String(counts.stock || 0)],
+    ["Users", String(users.length)],
+    ["Batches", String(db.batches.length)],
+    ["Work orders", String(db.workOrders.length)],
+    ["Downtime events", String(db.downtimeEvents.length)],
+    ["Orders", String(db.orders.length)],
+    ["Deliveries", String(db.deliveries.length)],
+    ["Stock rows", String(db.stock.length)],
   ];
 
   return (
@@ -121,7 +120,7 @@ export default function AdminPage() {
               <button className="btn-primary" type="submit">Add</button>
             </div>
             <select className="input sm:col-span-2" value={urole} onChange={e => setUrole(e.target.value)}>
-              <option>GM / Executive</option><option>Production Manager</option><option>QA Officer</option>
+              <option>GM / Executive</option><option>Admin</option><option>Production Manager</option><option>QA Officer</option>
               <option>Inventory Manager</option><option>Sales/Branch Manager</option><option>Field Officer</option>
               <option>Finance/Admin</option><option>Maintenance Tech</option>
             </select>
@@ -185,8 +184,10 @@ export default function AdminPage() {
           </div>
           <div className="mt-5 flex gap-2 flex-wrap">
             <button className="btn-ghost" onClick={load}>Refresh</button>
-            <button className="btn-ghost" onClick={exportData}>Export Data</button>
-            <button className="btn-ghost text-red-700 border-red-200" onClick={clearData}>Clear Operational Data</button>
+            {canManageUsers && <>
+              <button className="btn-ghost" onClick={exportData}>Export Data</button>
+              <button className="btn-ghost text-red-700 border-red-200" onClick={clearData}>Clear Operational Data</button>
+            </>}
           </div>
         </div>
       </div>

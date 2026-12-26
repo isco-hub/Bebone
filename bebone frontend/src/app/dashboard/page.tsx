@@ -2,7 +2,7 @@
 import { useState, useMemo, useEffect } from "react";
 import AppShell from "@/components/AppShell";
 import { StatCard, StatusBadge, ProgressBar } from "@/components/Ui";
-import { useDB, addAudit, notify, newId } from "@/lib/store";
+import { useDB, addAudit, notify, newId, can } from "@/lib/store";
 import { todayISO, localDateISO, dailySummary, computeLineOEE, plantOEE, fmtDuration, batchQuality, eventMinutes, nowHHMM, currentShift, nextPMDate, LINES } from "@/lib/production";
 import { Modal } from "@/components/Ui";
 import type { PMSchedule, WorkOrder, WorkOrderType, SpareUsage } from "@/lib/types";
@@ -761,16 +761,20 @@ function BarChart({ bars, period }: { bars: ReturnType<typeof buildBars>; period
 
 /* ── dashboard ───────────────────────────────────────────────────────── */
 export default function Dashboard() {
-  const { db: _db } = useDB();
-  if ((_db.session?.role || "").toLowerCase().includes("maintenance")) {
-    return <MaintenanceDashboard canEdit={true} />;
-  }
-  if ((_db.session?.role || "").toLowerCase().includes("inventory")) {
-    return <InventoryDashboard />;
-  }
   const { db } = useDB();
   const [period, setPeriod] = useState<Period>("weekly");
   const role = db.session?.role || "";
+  const r = role.toLowerCase();
+  const bars = useMemo(
+    () => buildBars(db.batches, db.downtimeEvents, todayISO(), db.settings.dailyTarget || 18000, db.settings.shiftMinutes, period),
+    [db.batches, db.downtimeEvents, db.settings.dailyTarget, db.settings.shiftMinutes, period]
+  );
+  if (r.includes("maintenance")) {
+    return <MaintenanceDashboard canEdit={can(role, "maintenance")} />;
+  }
+  if (r.includes("inventory")) {
+    return <InventoryDashboard />;
+  }
   const cfg = pick(role);
   const today = todayISO();
   const summary = dailySummary(db.batches, db.downtimeEvents, today, db.settings.dailyTarget);
@@ -778,11 +782,6 @@ export default function Dashboard() {
   const oee = plantOEE(lines);
   const activeDowntime = db.downtimeEvents.filter(d => !d.end);
   const target = db.settings.dailyTarget || 18000;
-
-  const bars = useMemo(
-    () => buildBars(db.batches, db.downtimeEvents, today, target, db.settings.shiftMinutes, period),
-    [db.batches, db.downtimeEvents, today, target, db.settings.shiftMinutes, period]
-  );
 
   const periodTotal = bars.reduce((s, b) => s + b.actual, 0);
   const periodTarget = bars.reduce((s, b) => s + b.target, 0);

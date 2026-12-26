@@ -1,9 +1,8 @@
-import { Controller, Post, Req, UnauthorizedException, ForbiddenException } from '@nestjs/common';
-import { Request } from 'express';
-import { DbService } from '../db/db.service';
-import { isAdminRole } from '../permissions';
-
-const SESSION_COOKIE = 'bebone_session';
+import { Controller, Post, Req, ForbiddenException } from '@nestjs/common';
+import type { Request } from 'express';
+import { DbService } from '../db/db.service.js';
+import { isAdminRole } from '../permissions.js';
+import { requireAuth } from '../auth/session.js';
 
 @Controller('api/v1/admin')
 export class AdminController {
@@ -11,12 +10,10 @@ export class AdminController {
 
   @Post('reset')
   async reset(@Req() req: Request) {
-    const token = req.cookies?.[SESSION_COOKIE];
-    if (!token) throw new UnauthorizedException();
-    const auth = await this.db.getSessionUser(token);
-    if (!auth) throw new UnauthorizedException();
+    const auth = await requireAuth(this.db, req);
     if (!isAdminRole(auth.user.role)) throw new ForbiddenException();
-    const result = await this.db.resetOperationalState();
+    const result = await this.db.resetOperationalState(auth.user.name);
+    if (result.conflict) return { ok: false, version: result.version };
     return { ok: true, version: result.version };
   }
 }

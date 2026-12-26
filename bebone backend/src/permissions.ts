@@ -1,4 +1,4 @@
-import type { DB } from './schema';
+import type { DB } from './schema.js';
 
 const COMMON = ['alerts', 'syncQueue', 'audit'];
 
@@ -32,39 +32,45 @@ export function allowedStateKeys(role: string): Set<string> | null {
   if (r.includes('field')) return new Set([
     'farmers', 'deliveries', 'payouts', 'lots', ...COMMON,
   ]);
-  return new Set([...COMMON]);
+  return new Set(COMMON);
 }
 
-function isApprover(role: string) { return isAdminRole(role); }
+function isApprover(role: string) {
+  return isAdminRole(role);
+}
+
+export function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, i) => deepEqual(item, b[i]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left).sort();
+  const rightKeys = Object.keys(right).sort();
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key, i) => key === rightKeys[i] && deepEqual(left[key], right[key]));
+}
 
 function payoutsOnlyPendingAdditions(current: DB['payouts'], incoming: DB['payouts']) {
-  // New payouts are unshifted (prepended), so check the front for additions
   if (incoming.length < current.length) return false;
-  if (!current.length) return incoming.every((p: { status: string }) => p.status === 'Pending Approval');
   const added = incoming.slice(0, incoming.length - current.length);
   const retained = incoming.slice(incoming.length - current.length);
-  const currentIds = new Set(current.map((p: { id: string }) => p.id));
+  const currentIds = new Set(current.map(p => p.id));
+  const addedIds = new Set(added.map(p => p.id));
   return (
-    added.every((p: { status: string }) => p.status === 'Pending Approval') &&
-    retained.every((p: { id: string; status: string }) => {
-      const orig = current.find((c: { id: string }) => c.id === p.id);
-      return orig !== undefined && orig.status === p.status;
-    }) &&
-    retained.length === current.length &&
-    retained.every((p: { id: string }) => currentIds.has(p.id))
+    added.every(p => p.status === 'Pending Approval' && !currentIds.has(p.id)) &&
+    addedIds.size === added.length &&
+    retained.every((p, i) => deepEqual(p, current[i]))
   );
 }
 
 function auditRemainsAppendOnly(current: DB['audit'], incoming: DB['audit']) {
-  // Audit entries are unshifted (prepended), so existing entries are at the tail
   if (incoming.length < current.length) return false;
-  if (!current.length) return true;
   const tail = incoming.slice(incoming.length - current.length);
-  return tail.every((entry: { time: string; user: string; action: string }, i: number) =>
-    entry.time === current[i].time &&
-    entry.user === current[i].user &&
-    entry.action === current[i].action
-  );
+  return tail.every((entry, i) => deepEqual(entry, current[i]));
 }
 
 export function checkStateMutation(role: string, current: DB, incoming: DB): { ok: true } | { ok: false; forbidden: string[] } {
@@ -80,10 +86,9 @@ export function checkStateMutation(role: string, current: DB, incoming: DB): { o
       if (key === 'payouts' && !isApprover(role) && !payoutsOnlyPendingAdditions(current.payouts, incoming.payouts)) forbidden.push(key);
       continue;
     }
-    // Fast path: same array/object reference means no mutation (optimistic update rollback)
     const before = (current as unknown as Record<string, unknown>)[key];
     const after = (incoming as unknown as Record<string, unknown>)[key];
-    if (before !== after && JSON.stringify(before) !== JSON.stringify(after)) forbidden.push(key);
+    if (before !== after && !deepEqual(before, after)) forbidden.push(key);
   }
   return forbidden.length ? { ok: false, forbidden } : { ok: true };
 }

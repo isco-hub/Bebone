@@ -48,9 +48,7 @@ export default function ProductionPage() {
   const isProductionManager = r.includes("production");
   const isGM = r.includes("gm") || r.includes("executive");
   const canOperate = isProductionManager;           // GM cannot operate — view only
-  const canApprovePlan = isProductionManager;        // only PM edits targets/lines
-  const canOverrideHold = isProductionManager || isGM; // GM can override a hold (escalation)
-  const canExport = isProductionManager || isGM;    // GM can export trend/yield data
+  const canOverrideHold = isProductionManager || isGM;
   const viewOnly = !isProductionManager && !isGM;
   const target = db.settings?.dailyTarget || 18000;
   const stretch = db.settings?.stretchTarget || 40000;
@@ -250,15 +248,18 @@ export default function ProductionPage() {
     const actualN = parseInt(actual) || 0;
     const rejectsN = parseInt(rejects) || 0;
     if (!batchId || actualN < 0) return alert("Enter valid output.");
+    const preBatch = db.batches.find(x => x.id === batchId);
+    if (!preBatch) return;
+    let preUsed: { lotId: string; product: string; qty: number; unit: string }[] | undefined;
+    if (inputRequirementKg(preBatch.product, actualN) > 0 && preBatch.inputLotIds?.length) {
+      const result = consumeBatchInputs(db.lots.map(l => ({ ...l })), { ...preBatch, actual: actualN, rejects: rejectsN });
+      if (!result.ok) return alert(`Insufficient input lots. Shortfall: ${result.shortfall.toFixed(2)} kg`);
+      preUsed = result.used;
+    }
     update(d => {
       const b = d.batches.find(x => x.id === batchId);
       if (!b) return;
-      const reqKg = inputRequirementKg(b.product, actualN);
-      if (reqKg > 0 && b.inputLotIds?.length) {
-        const result = consumeBatchInputs(d.lots, { ...b, actual: actualN, rejects: rejectsN });
-        if (!result.ok) { alert(`Insufficient input lots. Shortfall: ${result.shortfall.toFixed(2)} kg`); return; }
-        b.inputsUsed = result.used;
-      }
+      if (preUsed) b.inputsUsed = preUsed;
       b.actual = actualN; b.rejects = rejectsN;
       b.yieldPct = actualN > 0 ? Math.round(((actualN - rejectsN) / actualN) * 100) : 0;
       b.status = "Completed"; b.endTime = nowHHMM();

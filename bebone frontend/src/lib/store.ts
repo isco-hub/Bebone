@@ -40,21 +40,32 @@ export function setSession(s: Session | null) {
   sessionListeners.forEach(l => l(s));
 }
 
-// ── API helpers ───────────────────────────────────────────────────────────────
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string, public readonly payload?: any) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+async function parseError(res: Response): Promise<ApiError> {
+  const body = await res.json().catch(() => ({}));
+  const msg = typeof body?.message === "string" ? body.message : body?.error || res.statusText;
+  return new ApiError(res.status, msg, body);
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API}${path}`, { credentials: "include", ...init });
   if (res.status === 401) {
-    // try refresh once
     const refreshed = await fetch(`${API}/api/v1/auth/refresh`, { method: "POST", credentials: "include" });
     if (refreshed.ok) {
       const res2 = await fetch(`${API}${path}`, { credentials: "include", ...init });
-      if (!res2.ok) { const e = await res2.json().catch(() => ({})); throw new Error((e as any).error || res2.statusText); }
+      if (!res2.ok) throw await parseError(res2);
       return res2.json() as Promise<T>;
     }
     setSession(null);
-    throw new Error("Unauthorized");
+    throw new ApiError(401, "Unauthorized");
   }
-  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error((e as any).error || res.statusText); }
+  if (!res.ok) throw await parseError(res);
   return res.json() as Promise<T>;
 }
 
@@ -91,12 +102,24 @@ export function useDB() {
 
   const mutation = useMutation({
     mutationFn: async (fn: (d: DB) => void) => {
-      // Use the pre-optimistic snapshot so fn is applied exactly once to clean state.
-      const base = prevRef.current ?? qc.getQueryData<{ data: DB; version: number }>(STATE_KEY) ?? { data: emptyDB(), version: 0 };
-      const next = clone(base.data);
-      next.session = _session;
-      fn(next);
-      return pushStateToServer(next, base.version, base.data);
+      const base = { ...(prevRef.current ?? qc.getQueryData<{ data: DB; version: number }>(STATE_KEY) ?? { data: emptyDB(), version: 0 }) };
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const next = clone(base.data);
+        next.session = _session;
+        fn(next);
+        try {
+          const result = await pushStateToServer(next, base.version, base.data);
+          qc.setQueryData(STATE_KEY, { data: next, version: result.version });
+          return result;
+        } catch (err) {
+          if (!(err instanceof ApiError) || err.status !== 409 || attempt === 2) throw err;
+          const fresh = await fetchStateFromServer();
+          qc.setQueryData(STATE_KEY, fresh);
+          base.data = fresh.data;
+          base.version = fresh.version;
+        }
+      }
+      throw new ApiError(409, "State changed on another device");
     },
     onMutate: async (fn: (d: DB) => void) => {
       await qc.cancelQueries({ queryKey: STATE_KEY });
@@ -124,10 +147,7 @@ export function useDB() {
       prevRef.current = undefined;
       qc.invalidateQueries({ queryKey: STATE_KEY });
     },
-    retry: (count, err) => {
-      if (err instanceof Error && err.message.includes('409')) return count < 3;
-      return false;
-    },
+    retry: false,
   });
 
   const update = (fn: (d: DB) => void) => mutation.mutate(fn);
@@ -208,7 +228,7 @@ export async function resetDB() {
 }
 
 export async function fetchHealth() {
-  return apiFetch<{ ok: boolean; database: string; version: number; users: number; counts: Record<string, number> }>("/api/v1/health");
+  return apiFetch<{ ok: boolean; database: string; version: number }>("/api/v1/health");
 }
 
 // ── permissions ───────────────────────────────────────────────────────────────
@@ -303,15 +323,6 @@ export function markAlertRead(db: DB, id: string) {
 
 export function archiveAlert(db: DB, id: string) {
   db.alerts = db.alerts.filter(x => x.id !== id);
-}
-
-export async function flushSyncQueue(): Promise<void> {
-  const cached = queryClient.getQueryData<{ data: DB; version: number }>(["state"]);
-  if (!cached) return;
-  const pending = cached.data.syncQueue.filter(s => s.status === 'Pending Sync');
-  if (!pending.length) return;
-  // Mark all pending as Synced optimistically then push full state
-  await queryClient.invalidateQueries({ queryKey: ["state"] });
 }
 
 export function queueSync(db: DB, type: string, summary: string, payload: unknown) {
